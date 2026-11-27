@@ -87,7 +87,7 @@ function DateSeparator({ label }) {
   );
 }
 
-export function ChatWindow({ connected = true, onBack, onToggleInfo, className }) {
+export function ChatWindow({ connected = true, onBack, onToggleInfo, className, tutor = false }) {
   const selectedWaId = useChatStore((s) => s.selectedWaId);
   const contactsQ = useContacts();
   const messagesQ = useMessages(selectedWaId);
@@ -768,7 +768,9 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className }
           >
             <Search className="h-5 w-5" />
           </button>
-          {/* Places a WhatsApp voice call to this contact */}
+          {/* Places a WhatsApp voice call to this contact. Tutors: messages and
+              templates only, so no calls or labels. */}
+          {!tutor && (
           <button
             className="rounded-full p-2 hover:bg-black/[0.06]"
             type="button"
@@ -778,8 +780,10 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className }
           >
             <Phone className="h-5 w-5" />
           </button>
+          )}
           {/* The "send a call button so they can call you" action lives in the
               composer + menu, so it isn't duplicated here. */}
+          {!tutor && (
           <button
             className="rounded-full p-2 hover:bg-black/[0.06]"
             type="button"
@@ -795,6 +799,7 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className }
           >
             <Tag className="h-5 w-5" />
           </button>
+          )}
         </div>
       </div>
 
@@ -1036,7 +1041,7 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className }
             </div>
           ) : null}
           <div className="flex items-end gap-1 px-3 py-2 text-[#54656F]">
-            <HandoffControl waId={contact?.wa_id} />
+            {!tutor && <HandoffControl waId={contact?.wa_id} />}
             <EmojiButton onPick={insertEmoji} disabled={recording} />
             <AttachButton
               to={contact?.wa_id}
@@ -1044,7 +1049,7 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className }
               file={pendingFile}
               onFileChange={setPendingFile}
               onTemplate={() => setShowTemplatePicker(true)}
-              onCallButton={onSendCallButton}
+              onCallButton={tutor ? undefined : onSendCallButton}
               replyTo={replyTo?.wa_message_id}
               onSent={() => {
                 setReplyTo(null);

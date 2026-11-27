@@ -30,6 +30,7 @@ import { useAuthStore } from '../../store/authStore';
 import { useIsDesktop } from '../../hooks/useMediaQuery';
 import { useAdsAccess } from '../../hooks/useAdsAccess';
 import { useSupportTicketsAccess } from '../../hooks/useSupportTicketsAccess';
+import { useIsTutor, TUTOR_HOME } from '../../hooks/useIsTutor';
 
 const nav = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -63,7 +64,11 @@ export function Sidebar() {
   const isCollapsed = isDesktop && location.pathname.startsWith('/whatsapp');
   const ads = useAdsAccess();
   const support = useSupportTicketsAccess();
-  const visibleNav = nav.filter((item) => !item.lmsAdminOnly || support.allowed);
+  // Tutors get the inbox only.
+  const isTutor = useIsTutor();
+  const visibleNav = isTutor
+    ? nav.filter((item) => item.to === TUTOR_HOME)
+    : nav.filter((item) => !item.lmsAdminOnly || support.allowed);
 
   useEffect(() => {
     if (!isDesktop) close();
@@ -94,9 +99,11 @@ export function Sidebar() {
           </button>
         )}
       </div>
-      <div className="mt-2 px-2">
-        <WorkspaceSwitcher />
-      </div>
+      {!isTutor && (
+        <div className="mt-2 px-2">
+          <WorkspaceSwitcher />
+        </div>
+      )}
 
       <nav className="mt-6 flex-1 space-y-1 overflow-y-auto px-2">
         {visibleNav.map((item) => {

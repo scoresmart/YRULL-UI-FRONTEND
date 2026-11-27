@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -27,7 +27,9 @@ import {
   BarChart3,
   Send,
   X,
+  GraduationCap,
 } from 'lucide-react';
+import { TutorsTab } from '../../components/settings/TutorsTab';
 import toast from 'react-hot-toast';
 import { Card } from '../../components/ui/card';
 import { Button } from '../../components/ui/button';
@@ -80,11 +82,12 @@ function getTabs(role) {
     { key: 'whatsapp', label: 'WhatsApp', icon: Phone },
     { key: 'notifications', label: 'Notifications', icon: Bell },
     { key: 'team', label: 'Team Members', icon: Users },
+    { key: 'tutors', label: 'Tutors', icon: GraduationCap },
     { key: 'billing', label: 'Billing', icon: CreditCard },
     { key: 'api', label: 'API Keys', icon: Key },
   ];
   if (role === 'user' || role === 'agent') {
-    return all.filter((t) => ['profile', 'notifications'].includes(t.key));
+    return all.filter((t) => ['profile', 'notifications', 'tutors'].includes(t.key));
   }
   return all;
 }
@@ -1253,6 +1256,7 @@ export function SettingsPage() {
         {tab === 'whatsapp' && <WhatsAppTab />}
         {tab === 'notifications' && <NotificationsTab />}
         {tab === 'team' && <TeamTab />}
+        {tab === 'tutors' && <TutorsTab />}
         {tab === 'billing' && <BillingTab />}
         {tab === 'api' && <ApiKeysTab />}
       </div>

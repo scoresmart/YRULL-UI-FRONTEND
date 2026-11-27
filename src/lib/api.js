@@ -426,6 +426,19 @@ export const integrationsApi = {
   update: (key, values) => apiJSON('PUT', `/api/integrations/${key}`, { body: JSON.stringify(values) }),
 };
 
+// -- Tutors API ----------------------------------------------------------------
+// Tutor logins see only the WhatsApp inbox, Enrolled students only (backend
+// tutor_access.py). Managed from Settings > Tutors.
+
+export const tutorsApi = {
+  list: () => apiJSON('GET', '/api/tutors'),
+  create: ({ name, email, password }) =>
+    apiJSON('POST', '/api/tutors', { body: JSON.stringify({ name, email, password }) }),
+  setPassword: (id, password) =>
+    apiJSON('POST', `/api/tutors/${encodeURIComponent(id)}/password`, { body: JSON.stringify({ password }) }),
+  remove: (id) => apiJSON('DELETE', `/api/tutors/${encodeURIComponent(id)}`),
+};
+
 // -- Workspace Members API ----------------------------------------------------
 
 export const workspaceMembersApi = {

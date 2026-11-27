@@ -50,6 +50,9 @@ export default defineConfig(({ mode }) => {
       environment: 'jsdom',
       setupFiles: './src/tests/setup.js',
       css: false,
+      // jsdom page tests take 3-6 s when all 18 files run in parallel; the
+      // default 5 s made the slowest ones fail at random.
+      testTimeout: 15000,
     },
     define: {
       'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(supabaseUrl),

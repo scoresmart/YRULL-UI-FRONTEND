@@ -159,17 +159,26 @@ function formatCallDuration(seconds) {
 // (and every text message) skip the request entirely.
 function useMediaSrc(msg) {
   const needsFetch = Boolean(msg && !msg.media_url && msg.media_id && msg.wa_message_id);
-  const { data: blob, isLoading } = useQuery({
+  const { data: blob, isLoading, error } = useQuery({
     queryKey: ['wa-media', msg?.wa_message_id],
     queryFn: () => whatsappApi.getMessageMedia(msg.wa_message_id),
     enabled: needsFetch,
     staleTime: Infinity,
     gcTime: 10 * 60 * 1000,
-    retry: (count, err) => count < 2 && !(err?.status >= 400 && err?.status < 500),
+    // 503 = Meta's rate limit: the file is still there, so wait and ask again.
+    // Other 4xx (410 expired, 404) won't change.
+    retry: (count, err) =>
+      err?.status === 503 ? count < 3 : count < 2 && !(err?.status >= 400 && err?.status < 500),
+    retryDelay: (attempt, err) => (err?.status === 503 ? 60_000 : Math.min(1000 * 2 ** attempt, 8000)),
   });
   const objectUrl = useMemo(() => (blob ? URL.createObjectURL(blob) : null), [blob]);
   useEffect(() => () => objectUrl && URL.revokeObjectURL(objectUrl), [objectUrl]);
-  return { src: msg?.media_url || objectUrl, loading: needsFetch && isLoading };
+  return {
+    src: msg?.media_url || objectUrl,
+    loading: needsFetch && isLoading,
+    // Older than WhatsApp keeps media (30 days) and never saved by Yrull.
+    expired: error?.status === 410,
+  };
 }
 
 /* ── Media ─────────────────────────────────────────────────────────────── */
@@ -192,7 +201,7 @@ function MediaLoading({ className }) {
   );
 }
 
-function VoiceNote({ src, loading, outbound }) {
+function VoiceNote({ src, loading, outbound, expired }) {
   const audioRef = useRef(null);
   const [playing, setPlaying] = useState(false);
   const [current, setCurrent] = useState(0);
@@ -209,7 +218,13 @@ function VoiceNote({ src, loading, outbound }) {
       </div>
     );
   }
-  if (!src) return <MediaUnavailable icon={MicOff} label="Voice message unavailable" />;
+  if (!src)
+    return (
+      <MediaUnavailable
+        icon={MicOff}
+        label={expired ? `Voice message expired (WhatsApp keeps media for 30 days)` : 'Voice message unavailable'}
+      />
+    );
 
   const toggle = () => {
     const el = audioRef.current;
@@ -337,6 +352,7 @@ export function MediaThumb({ msg, className }) {
         onClick={() => media.src && (isVideo ? window.open(media.src, '_blank', 'noopener') : setOpen(true))}
         className={cn('relative overflow-hidden rounded-md bg-[#E9EDEF]', className)}
         aria-label={isVideo ? 'Open video' : 'Open photo'}
+        title={media.expired ? 'Expired: WhatsApp keeps media for 30 days' : undefined}
       >
         {media.src ? (
           isVideo ? (
@@ -360,12 +376,15 @@ export function MediaThumb({ msg, className }) {
   );
 }
 
-function PhotoMessage({ src, loading, sticker }) {
+function PhotoMessage({ src, loading, sticker, expired }) {
   const [open, setOpen] = useState(false);
   const [broken, setBroken] = useState(false);
 
   if (loading) return <MediaLoading className="h-60 w-[330px] max-w-full" />;
-  if (!src || broken) return <MediaUnavailable icon={ImageOff} label="Photo unavailable" />;
+  if (!src || broken)
+    return (
+      <MediaUnavailable icon={ImageOff} label={expired ? `Photo expired (WhatsApp keeps media for 30 days)` : 'Photo unavailable'} />
+    );
 
   if (sticker) return <img src={src} alt="Sticker" className="h-32 w-32 object-contain" onError={() => setBroken(true)} />;
 
@@ -388,9 +407,12 @@ function PhotoMessage({ src, loading, sticker }) {
   );
 }
 
-function VideoMessage({ src, loading }) {
+function VideoMessage({ src, loading, expired }) {
   if (loading) return <MediaLoading className="h-60 w-[330px] max-w-full" />;
-  if (!src) return <MediaUnavailable icon={VideoOff} label="Video unavailable" />;
+  if (!src)
+    return (
+      <MediaUnavailable icon={VideoOff} label={expired ? `Video expired (WhatsApp keeps media for 30 days)` : 'Video unavailable'} />
+    );
   return <video controls preload="metadata" src={src} className="max-h-[330px] w-[330px] max-w-full rounded-md bg-black" />;
 }
 
@@ -578,12 +600,17 @@ function MessageContent({ msg, inbound, media, spacer }) {
     case 'call_event':
       return <CallEvent msg={msg} inbound={inbound} />;
     case 'audio':
-      return <VoiceNote src={media.src} loading={media.loading} outbound={!inbound} />;
+      return <VoiceNote src={media.src} loading={media.loading} outbound={!inbound} expired={media.expired} />;
     case 'image':
     case 'sticker':
       return (
         <div className="flex flex-col gap-1.5">
-          <PhotoMessage src={media.src} loading={media.loading} sticker={type === 'sticker'} />
+          <PhotoMessage
+            src={media.src}
+            loading={media.loading}
+            sticker={type === 'sticker'}
+            expired={media.expired}
+          />
           {caption ? (
             <BodyText spacer={spacer} className="px-1.5 pb-1">
               {caption}
@@ -594,7 +621,7 @@ function MessageContent({ msg, inbound, media, spacer }) {
     case 'video':
       return (
         <div className="flex flex-col gap-1.5">
-          <VideoMessage src={media.src} loading={media.loading} />
+          <VideoMessage src={media.src} loading={media.loading} expired={media.expired} />
           {caption ? (
             <BodyText spacer={spacer} className="px-1.5 pb-1">
               {caption}

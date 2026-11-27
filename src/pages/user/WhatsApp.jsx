@@ -7,14 +7,15 @@ import { IncomingCallNotification } from '../../components/whatsapp/IncomingCall
 import { WhatsAppConnectionCard } from '../../components/whatsapp/WhatsAppConnectionCard';
 import { useRealtime } from '../../hooks/useRealtime';
 import { useWhatsAppIntegration } from '../../hooks/useWhatsAppIntegration';
-import { useIsMobile, useIsDesktop } from '../../hooks/useMediaQuery';
+import { useIsMobile } from '../../hooks/useMediaQuery';
 import { ENV } from '../../lib/env';
 import toast from 'react-hot-toast';
 import { useChatStore } from '../../store/chatStore';
 import { useContacts, useTags, useContactTags } from '../../lib/dataHooks';
 import { cn, formatPhone } from '../../lib/utils';
 import { tagDot } from '../../lib/tagColors';
-import { MessageSquare, Loader2, ChevronLeft, ChevronRight, Users, UserCheck, Clock, Plus } from 'lucide-react';
+import { useIsTutor } from '../../hooks/useIsTutor';
+import { MessageSquare, Loader2, ChevronLeft, ChevronRight, Users, UserCheck, Clock, Plus, GraduationCap } from 'lucide-react';
 
 const MEDIA_PREVIEW = {
   image: '📷 Photo',
@@ -171,6 +172,21 @@ function LabelsSidebar({ collapsed, onToggle }) {
   );
 }
 
+/** Tutors: the bar above the inbox says whose chats these are. */
+function TutorBar() {
+  return (
+    <div className="flex h-14 items-center gap-3 border-b border-gray-200 bg-white px-4">
+      <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-green-50 text-green-700">
+        <GraduationCap className="h-4 w-4" />
+      </div>
+      <div className="min-w-0">
+        <div className="text-sm font-semibold text-gray-900">Enrolled students</div>
+        <div className="truncate text-xs text-gray-500">Students with the Enrolled label, from the day they enrolled.</div>
+      </div>
+    </div>
+  );
+}
+
 export function WhatsAppPage() {
   const queryClient = useQueryClient();
   const processingMessages = useRef(new Set());
@@ -181,11 +197,12 @@ export function WhatsAppPage() {
   const setSelectedWaId = useChatStore((s) => s.setSelectedWaId);
   const wa = useWhatsAppIntegration();
   const isMobile = useIsMobile();
-  const isDesktop = useIsDesktop();
   // Open by default on desktop; closed on mobile (it opens as a full-screen
   // drawer there, so it must not cover the thread on load).
   const [showContactInfo, setShowContactInfo] = useState(() => !isMobile);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  // Tutors: Enrolled students' chats only, no labels, contact panel or calls.
+  const isTutor = useIsTutor();
 
   // /whatsapp?chat=<number> opens that chat, e.g. from a "Reply to <student>"
   // alert sent to the team on WhatsApp.
@@ -312,7 +329,9 @@ export function WhatsAppPage() {
     onContactUpdate: () => {
       try {
         queryClient.invalidateQueries({ queryKey: ['whatsapp_contacts'] });
-      } catch {}
+      } catch {
+        /* a missed refresh is picked up by the next one */
+      }
     },
   });
 
@@ -322,6 +341,18 @@ export function WhatsAppPage() {
         <div className="flex flex-col items-center gap-3">
           <Loader2 className="h-8 w-8 animate-spin text-gray-400" />
           <span className="text-sm text-gray-500">Loading WhatsApp…</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!wa.connected && isTutor) {
+    return (
+      <div className="-mx-4 -my-4 flex h-[calc(100vh-56px-env(safe-area-inset-top))] items-center justify-center bg-brand-chatBg px-6 text-center sm:-mx-6 sm:-my-6 sm:h-[calc(100vh-64px-env(safe-area-inset-top))] lg:-mx-8 lg:-my-8">
+        <div>
+          <MessageSquare className="mx-auto h-8 w-8 text-gray-400" />
+          <p className="mt-3 text-sm font-medium text-gray-600">WhatsApp isn't available right now</p>
+          <p className="mt-1 text-xs text-gray-500">Please ask the Score Smart team to check the WhatsApp connection.</p>
         </div>
       </div>
     );
@@ -416,8 +447,9 @@ export function WhatsAppPage() {
 
   return (
     <div className="-mx-4 -my-4 h-[calc(100vh-56px-env(safe-area-inset-top))] sm:-mx-6 sm:-my-6 sm:h-[calc(100vh-64px-env(safe-area-inset-top))] lg:-mx-8 lg:-my-8">
-      <div className="flex h-full">
-        {!isMobile && (
+      {isTutor && !isMobile && <TutorBar />}
+      <div className={cn('flex', isTutor && !isMobile ? 'h-[calc(100%-56px)]' : 'h-full')}>
+        {!isMobile && !isTutor && (
           <LabelsSidebar
             collapsed={sidebarCollapsed}
             onToggle={() => setSidebarCollapsed((v) => !v)}
@@ -432,18 +464,21 @@ export function WhatsAppPage() {
               <ChatWindow
                 connected={wa.connected}
                 onBack={() => setSelectedWaId(null)}
-                onToggleInfo={toggleContactInfo}
+                onToggleInfo={isTutor ? undefined : toggleContactInfo}
+                tutor={isTutor}
                 className="h-full w-full"
               />
             </div>
           ) : (
             <ChatWindow
               connected={wa.connected}
-              onToggleInfo={toggleContactInfo}
+              onToggleInfo={isTutor ? undefined : toggleContactInfo}
+              tutor={isTutor}
               className="flex-1"
             />
           ))}
         {showContactInfo &&
+          !isTutor &&
           (isMobile ? (
             <div className="fixed inset-0 z-50 bg-white pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
               <ContactInfoPanel onClose={closeContactInfo} />
@@ -452,7 +487,7 @@ export function WhatsAppPage() {
             <ContactInfoPanel onClose={closeContactInfo} />
           ))}
       </div>
-      <IncomingCallNotification />
+      {!isTutor && <IncomingCallNotification />}
     </div>
   );
 }
