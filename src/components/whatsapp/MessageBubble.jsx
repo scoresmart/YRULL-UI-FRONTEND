@@ -53,6 +53,7 @@ import {
   parseLocation,
   templateParts,
   unsupportedInfo,
+  templateStage,
 } from './messageHelpers';
 
 /* ── Rich text: links, WhatsApp formatting and search highlights ───────── */
@@ -708,7 +709,55 @@ function DeliveryStatus({ status }) {
   if (status === 'delivered') return <CheckCheck className="h-[15px] w-[15px] text-gray-400" aria-label="Delivered" />;
   if (status === 'failed') return <Info className="h-[13px] w-[13px] text-red-500" aria-label="Failed" />;
   if (status === 'pending') return <Clock className="h-[12px] w-[12px] text-gray-400" aria-label="Sending" />;
+  if (status === 'template_pending')
+    return <Clock className="h-[12px] w-[12px] text-amber-500" aria-label="Waiting for template approval" />;
   return <Check className="h-[15px] w-[15px] text-gray-400" aria-label="Sent" />;
+}
+
+// A message typed to a closed 24-hour window goes out as an auto-made
+// template (backend inbox_templates). Under it: Waiting for approval ->
+// Template approved -> Delivered. template_state comes from the backend.
+const TEMPLATE_STEPS = ['Waiting for approval', 'Template approved', 'Delivered'];
+
+function TemplateStages({ msg }) {
+  const stage = templateStage(msg);
+  if (!stage) return null;
+  const color =
+    stage.tone === 'error' ? 'text-red-600' : stage.tone === 'warn' ? 'text-amber-700' : 'text-gray-500';
+  return (
+    <div
+      className={cn('mt-1 flex flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 text-[11px]', color)}
+      data-testid="template-stages"
+      aria-label={`Template: ${stage.label}`}
+    >
+      {stage.tone === 'error' ? (
+        <>
+          <Info className="h-3 w-3" />
+          <span>{stage.label}</span>
+        </>
+      ) : (
+        TEMPLATE_STEPS.map((label, i) => {
+          const done = i <= stage.step;
+          const current = i === stage.step;
+          return (
+            <span key={label} className="flex items-center gap-1">
+              {i > 0 ? <span className={cn('h-px w-3', done ? 'bg-[#25D366]' : 'bg-gray-300')} /> : null}
+              <span
+                className={cn(
+                  'h-1.5 w-1.5 rounded-full',
+                  done ? (current && stage.step === 0 ? 'bg-amber-400 animate-pulse' : 'bg-[#25D366]') : 'bg-gray-300',
+                )}
+              />
+              <span className={cn(current ? 'font-medium text-gray-700' : done ? 'text-gray-500' : 'text-gray-400')}>
+                {current && stage.step !== 0 ? stage.label : label}
+              </span>
+            </span>
+          );
+        })
+      )}
+      {stage.tone === 'warn' ? <span className="basis-full text-right">{stage.label}</span> : null}
+    </div>
+  );
 }
 
 // WhatsApp's quick reactions.
@@ -939,7 +988,7 @@ export const MessageBubble = memo(function MessageBubble({
   const spacer = endsWithText ? (inbound ? 40 : 58) + (isAiReply ? 16 : 0) : 0;
 
   const hasReactions = Boolean(msg.reactions?.inbound || msg.reactions?.outbound);
-  const failed = failureReason(msg);
+  const failed = msg.template_state ? null : failureReason(msg);
 
   return (
     <div
@@ -1019,6 +1068,7 @@ export const MessageBubble = memo(function MessageBubble({
           onRemoveOwn={actions?.windowOpen ? () => actions.onReact(msg, '') : undefined}
         />
       </div>
+      {!inbound ? <TemplateStages msg={msg} /> : null}
       {failed ? (
         <div className={cn('mt-1 flex items-center gap-1 text-[11px] text-red-600', hasReactions && 'mt-5')}>
           <Info className="h-3 w-3" />
