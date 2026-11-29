@@ -216,8 +216,26 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
 
     try {
       const sent = await whatsappApi.sendMessage({ to: contact.wa_id, message: messageText, replyTo: quoting?.wa_message_id });
-      // Tag the placeholder with Meta's id so it gives way to the saved row.
-      if (sent?.message_id) {
+      if (sent?.status === 'template_pending') {
+        // Window closed: the backend stored the message and is getting a
+        // template approved for it. Show its row (with the stage footer) now.
+        const row = sent.message || {};
+        queryClient.setQueryData(['whatsapp_messages', selectedWaId], (oldData) =>
+          (oldData ?? []).map((m) =>
+            m.id === optimisticId
+              ? {
+                  ...m,
+                  ...row,
+                  id: row.id || sent.message_row_id || m.id,
+                  status: 'template_pending',
+                  template_state: 'pending',
+                }
+              : m,
+          ),
+        );
+        toast.success('Sent for approval — it will be delivered once Meta approves it');
+      } else if (sent?.message_id) {
+        // Tag the placeholder with Meta's id so it gives way to the saved row.
         queryClient.setQueryData(['whatsapp_messages', selectedWaId], (oldData) =>
           (oldData ?? []).map((m) => (m.id === optimisticId ? { ...m, wa_message_id: sent.message_id } : m)),
         );
@@ -315,6 +333,30 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
     ? true
     : lastInboundAt != null && now - lastInboundAt < WINDOW_MS;
   const windowExpiresIn = lastInboundAt ? lastInboundAt + WINDOW_MS - now : 0;
+
+  // A message going out through an auto-made template (closed window) moves
+  // Waiting for approval -> Template approved -> Delivered on the backend.
+  // Those are row updates, so re-read this chat every 15 s while one is
+  // still on its way, so its footer moves without waiting for the slow poll.
+  const templateInFlight = useMemo(
+    () =>
+      (messagesQ.data ?? []).some(
+        (m) =>
+          m.direction !== 'inbound' &&
+          ['pending', 'approved', 'text'].includes(m.template_state) &&
+          !['delivered', 'read', 'failed'].includes(m.status),
+      ),
+    [messagesQ.data],
+  );
+  useEffect(() => {
+    if (!templateInFlight || !selectedWaId) return undefined;
+    const id = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        queryClient.invalidateQueries({ queryKey: ['whatsapp_messages', selectedWaId] });
+      }
+    }, 15_000);
+    return () => clearInterval(id);
+  }, [templateInFlight, selectedWaId, queryClient]);
 
   // Dials the contact. IncomingCallNotification owns the peer connection and
   // the in-call UI for both directions, so this only hands over the request.
@@ -988,33 +1030,29 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
             </div>
           </div>
         </div>
-      ) : !windowOpen ? (
-        <div className="border-t border-brand-border bg-white px-4 py-4 sm:px-6">
-          <div className="flex flex-col gap-3 rounded-xl border border-dashed border-gray-200 bg-gray-50/60 px-4 py-4 sm:flex-row sm:items-center">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-gray-400 ring-1 ring-gray-200">
-              <Clock className="h-4 w-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-sm font-medium text-gray-600">24-hour window closed</div>
-              <p className="mt-0.5 text-xs leading-relaxed text-gray-400">
-                You can only send approved templates as you are out of the 24-hour window. Wait for{' '}
-                <span className="font-medium text-gray-500">{contact?.name || 'this contact'}</span> to reply, or pick a
-                template below.
-              </p>
-            </div>
-            <Button
-              size="sm"
-              className="shrink-0 gap-1.5"
-              onClick={() => setShowTemplatePicker(true)}
-            >
-              <FileText className="h-4 w-4" />
-              Send template
-            </Button>
-          </div>
-        </div>
       ) : (
         <div className="shrink-0 bg-[#F0F2F5]">
-          {windowExpiresIn > 0 && windowExpiresIn < 60 * 60 * 1000 && (
+          {!windowOpen ? (
+            <div
+              className="flex items-start gap-2 border-b border-amber-100 bg-amber-50/70 px-4 py-2 text-[12px] leading-snug text-amber-800"
+              data-testid="window-closed-note"
+            >
+              <Clock className="mt-[1px] h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 flex-1">
+                24-hour window closed. Just type your message: it&apos;s sent to Meta for approval as a template and
+                delivered to {contact?.name || 'this contact'} as soon as it&apos;s approved (or straight away if they
+                reply first).
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowTemplatePicker(true)}
+                className="shrink-0 font-medium text-[#008069] hover:underline"
+              >
+                Use a saved template
+              </button>
+            </div>
+          ) : null}
+          {windowOpen && windowExpiresIn > 0 && windowExpiresIn < 60 * 60 * 1000 && (
             <div className="flex items-center gap-2 border-b border-amber-100 bg-amber-50/70 px-4 py-1.5 text-[11px] text-amber-700">
               <Clock className="h-3 w-3" />
               <span>
@@ -1045,7 +1083,7 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
             <EmojiButton onPick={insertEmoji} disabled={recording} />
             <AttachButton
               to={contact?.wa_id}
-              disabled={recording || !contact}
+              disabled={recording || !contact || !windowOpen}
               file={pendingFile}
               onFileChange={setPendingFile}
               onTemplate={() => setShowTemplatePicker(true)}
@@ -1083,7 +1121,13 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
                     setPendingFile(file);
                   }
                 }}
-                placeholder={recording ? `Recording… ${recordingSeconds}s` : 'Type a message'}
+                placeholder={
+                  recording
+                    ? `Recording… ${recordingSeconds}s`
+                    : windowOpen
+                      ? 'Type a message'
+                      : 'Type a message — it goes out once Meta approves it'
+                }
                 className="min-h-[42px] max-h-[140px] resize-none overflow-y-auto rounded-lg border-0 bg-white px-3 py-[10px] text-[15px] leading-5 placeholder:text-[#667781] focus:ring-0"
                 rows={1}
                 disabled={recording}
@@ -1100,13 +1144,13 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
               >
                 <StopCircle className="h-5 w-5" />
               </button>
-            ) : draft.trim() ? (
+            ) : draft.trim() || !windowOpen ? (
               <button
                 type="button"
                 onClick={onSend}
                 className="flex h-[42px] w-[42px] items-center justify-center rounded-full bg-[#25D366] text-white transition-all duration-150 hover:bg-[#1fb85a] active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
                 aria-label="Send"
-                disabled={sending}
+                disabled={sending || !draft.trim()}
               >
                 {sending ? (
                   <div className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />

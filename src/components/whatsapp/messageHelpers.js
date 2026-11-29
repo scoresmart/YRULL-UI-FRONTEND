@@ -105,3 +105,25 @@ export function messagePreview(msg) {
   if (type === 'voice_call') text = text.replace(/^\[Call Button\]\s*/, '');
   return { icon, text: text || label || 'Message' };
 }
+
+// Stage of a message sent through an auto-made template (closed 24-hour
+// window): step 0 waiting for approval, 1 template approved, 2 delivered;
+// -1 failed. null for an ordinary message.
+export function templateStage(msg) {
+  const state = msg?.template_state;
+  if (!state || msg?.direction === 'inbound') return null;
+  const status = msg.status;
+  if (state === 'failed' || status === 'failed')
+    return { step: -1, tone: 'error', label: msg.error_title || 'Not delivered' };
+  if (state === 'rejected')
+    return {
+      step: 0,
+      tone: 'warn',
+      label: 'Template not approved — it will be sent as soon as they reply',
+    };
+  if (status === 'delivered' || status === 'read')
+    return { step: 2, tone: 'ok', label: status === 'read' ? 'Delivered · Read' : 'Delivered' };
+  if (state === 'text') return { step: 1, tone: 'ok', label: 'They replied — sent as a normal message' };
+  if (state === 'approved') return { step: 1, tone: 'ok', label: 'Template approved' };
+  return { step: 0, tone: 'wait', label: 'Waiting for approval' };
+}
