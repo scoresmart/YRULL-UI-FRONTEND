@@ -316,7 +316,14 @@ export function WhatsAppPage() {
 
           // Only a chat that has been opened has a cached thread; others load
           // their newest page when opened.
-          queryClient.setQueryData(['whatsapp_messages', waId], (oldData) => insertMessage(oldData, newMsg));
+          // A chat whose first page is being read right now gets the row too,
+          // so the read (which merges against the cache) can't miss it.
+          const firstRead =
+            queryClient.getQueryData(['whatsapp_messages', waId]) === undefined &&
+            queryClient.getQueryState(['whatsapp_messages', waId])?.fetchStatus === 'fetching';
+          queryClient.setQueryData(['whatsapp_messages', waId], (oldData) =>
+            insertMessage(oldData ?? (firstRead ? [] : undefined), newMsg),
+          );
           let found = false;
           queryClient.setQueryData(['whatsapp_contacts'], (list) => {
             const res = applyMessageToContacts(list, newMsg, { openWaId: openChat });

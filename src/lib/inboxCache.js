@@ -13,9 +13,21 @@ const ts = (m) => {
   return Number.isFinite(t) ? t : 0;
 };
 
+// Postgres keeps microseconds; Date.parse stops at milliseconds. Two rows in
+// the same millisecond must still sort the way the keyset query sorts them, or
+// a page boundary can fall between them and drop one from the cache.
+const tsMicro = (m) => {
+  const s = m?.created_at;
+  const ms = s ? Date.parse(s) : NaN;
+  if (!Number.isFinite(ms)) return 0;
+  const frac = /\.(\d+)/.exec(String(s));
+  const micro = frac ? Number(`${frac[1]}000000`.slice(3, 6)) : 0;
+  return ms * 1000 + micro;
+};
+
 // Keyset order: (created_at, id). Same order the page query uses.
 export function compareMessages(a, b) {
-  const d = ts(a) - ts(b);
+  const d = tsMicro(a) - tsMicro(b);
   if (d) return d;
   const ai = String(a?.id ?? '');
   const bi = String(b?.id ?? '');
@@ -74,19 +86,27 @@ function tempSuperseded(temp, saved) {
   });
 }
 
-export function mergeLatestPage(prev, page, pageHasMore) {
+// `contiguousUpTo` is the newest row of the last page actually fetched for
+// this chat: rows up to it are known to be gap-free. Rows above it may have
+// come in over realtime after a dropped socket (or while the inbox was
+// closed), so they can't prove the older region joins the new page. Pass null
+// when it is unknown (older region is then dropped); leave it out to fall back
+// to the cache's newest row.
+export function mergeLatestPage(prev, page, pageHasMore, contiguousUpTo) {
   const fresh = page ?? [];
   if (!prev?.length) return { rows: dedupeMessages(sortMessages(fresh)), keptOlder: false };
   const temps = prev.filter((m) => isTempMessage(m) && !tempSuperseded(m, fresh));
   const saved = prev.filter((m) => !isTempMessage(m));
+  const frontier = contiguousUpTo === undefined ? saved[saved.length - 1] : contiguousUpTo;
   if (!fresh.length) {
-    // The chat has no messages on the server; keep only unsent placeholders.
-    return { rows: temps, keptOlder: false };
+    // The chat had no messages when the page was read. Keep unsent
+    // placeholders and rows that arrived over realtime after that read.
+    const late = contiguousUpTo === undefined ? [] : saved.filter((m) => !frontier || compareMessages(m, frontier) > 0);
+    return { rows: dedupeMessages(sortMessages([...late, ...temps])), keptOlder: false };
   }
   const oldest = fresh[0];
   const newest = fresh[fresh.length - 1];
-  const prevNewest = saved[saved.length - 1];
-  const overlaps = !pageHasMore || !prevNewest || compareMessages(prevNewest, oldest) >= 0;
+  const overlaps = !pageHasMore || Boolean(frontier && compareMessages(frontier, oldest) >= 0);
   const older = overlaps && pageHasMore ? saved.filter((m) => compareMessages(m, oldest) < 0) : [];
   const newer = saved.filter((m) => compareMessages(m, newest) > 0);
   return {
@@ -181,8 +201,9 @@ export function applyStatusToContacts(list, row) {
   if (idx === -1) return list;
   const c = list[idx];
   const lm = c.last_message;
-  if (!lm || lm.created_at !== row.created_at || lm.direction !== row.direction || lm.status === row.status)
-    return list;
+  // The list endpoint and realtime may format the same timestamp differently.
+  const sameTime = lm && (lm.created_at === row.created_at || Date.parse(lm.created_at) === Date.parse(row.created_at));
+  if (!lm || !sameTime || lm.direction !== row.direction || lm.status === row.status) return list;
   const out = list.slice();
   out[idx] = { ...c, last_message: { ...lm, status: row.status ?? lm.status } };
   return out;

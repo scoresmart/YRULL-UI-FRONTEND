@@ -54,6 +54,43 @@ describe('mergeLatestPage', () => {
     expect(mergeLatestPage(prev, page, false).rows.map((m) => m.id)).toEqual(['3', '4', '5', 'temp_1']);
   });
 
+  it('does not trust realtime rows above the last fetched page to prove overlap', () => {
+    // Fetched up to 2, then the socket dropped; 3..9 were missed and 10
+    // arrived over realtime. The new page (8..10) must not be joined to 1..2.
+    const prev = [msg('1', 1), msg('2', 2), msg('10', 10)];
+    const page = [msg('8', 8), msg('9', 9), msg('10', 10)];
+    const { rows, keptOlder } = mergeLatestPage(prev, page, true, msg('2', 2));
+    expect(rows.map((m) => m.id)).toEqual(['8', '9', '10']);
+    expect(keptOlder).toBe(false);
+  });
+
+  it('keeps the older region when the last fetched page reaches the new one', () => {
+    const prev = [msg('1', 1), msg('2', 2), msg('3', 3), msg('5', 5)];
+    const page = [msg('3', 3), msg('4', 4), msg('5', 5)];
+    const { rows, keptOlder } = mergeLatestPage(prev, page, true, msg('3', 3));
+    expect(rows.map((m) => m.id)).toEqual(['1', '2', '3', '4', '5']);
+    expect(keptOlder).toBe(true);
+  });
+
+  it('drops the older region when nothing is known about what was fetched', () => {
+    const prev = [msg('1', 1), msg('3', 3)];
+    const page = [msg('3', 3), msg('4', 4)];
+    expect(mergeLatestPage(prev, page, true, null).rows.map((m) => m.id)).toEqual(['3', '4']);
+  });
+
+  it('keeps a realtime row that arrived after an empty first read', () => {
+    const prev = [msg('r1', 5)];
+    expect(mergeLatestPage(prev, [], false, null).rows.map((m) => m.id)).toEqual(['r1']);
+  });
+
+  it('orders rows in the same millisecond by microseconds, like the keyset query', () => {
+    const a = { ...msg('z', 1), created_at: '2026-11-01T10:01:00.123100+00:00' };
+    const b = { ...msg('a', 1), created_at: '2026-11-01T10:01:00.123900+00:00' };
+    // Cache holds a (older by microseconds); the page starts at b.
+    const { rows } = mergeLatestPage([msg('0', 0), a, b], [b, msg('c', 2)], true, b);
+    expect(rows.map((m) => m.id)).toEqual(['0', 'z', 'a', 'c']);
+  });
+
   it('drops a placeholder once its saved row is in the page', () => {
     const prev = [msg('temp_1', 5, { direction: 'outbound', body: 'hello' })];
     const page = [msg('s1', 5, { direction: 'outbound', body: 'hello' })];

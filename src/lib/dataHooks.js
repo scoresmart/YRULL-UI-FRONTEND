@@ -8,11 +8,9 @@ import { tagsApi, instagramApi, conversationsApi, studentApi } from './api';
 import { useAuthStore } from '../store/authStore';
 import {
   compareMessages,
-  dedupeMessages,
   isTempMessage,
   mergeLatestPage,
   prependOlderPage,
-  sortMessages,
 } from './inboxCache';
 
 async function fromSupabase(table, opts = {}) {
@@ -249,29 +247,42 @@ export async function prefetchMessages(qc, waId) {
   if (!waId) return [];
   if (ENV.USE_MOCK) return mockDb.messages.filter((m) => m.wa_id === waId);
 
+  const key = ['whatsapp_messages', waId];
   const page = await fetchMessagePage(waId);
-  const prev = qc.getQueryData(['whatsapp_messages', waId]);
-  const prevMeta = qc.getQueryData(messagesMetaKey(waId));
-  const { rows: merged, keptOlder } = mergeLatestPage(prev, page.rows, page.hasMore);
-  let rows = merged;
-  let hasOlder = keptOlder ? (prevMeta?.hasOlder ?? true) : page.hasMore;
+  const pageNewest = page.rows.length ? page.rows[page.rows.length - 1] : null;
+  // Merge against the cache as it is now. Called again after the window-fill
+  // reads below, so rows that arrived meanwhile (realtime inserts, an older
+  // page the reader scrolled to, a new placeholder) are not overwritten.
+  const mergeWithCache = () => {
+    const meta = qc.getQueryData(messagesMetaKey(waId));
+    const cur = qc.getQueryData(key);
+    const { rows, keptOlder } = mergeLatestPage(cur, page.rows, page.hasMore, meta?.contiguousUpTo ?? null);
+    return { cur, rows, hasOlder: keptOlder ? (meta?.hasOlder ?? true) : page.hasMore };
+  };
+  let { cur: mergedFrom, rows, hasOlder } = mergeWithCache();
 
+  const fill = [];
+  let fillHasMore = hasOlder;
   for (let i = 0; i < WINDOW_FILL_MAX_PAGES && windowNeedsOlder(rows, hasOlder); i += 1) {
     const older = await fetchMessagePage(waId, oldestSaved(rows));
+    fill.push(...older.rows);
     rows = prependOlderPage(rows, older.rows);
     hasOlder = older.hasMore;
+    fillHasMore = older.hasMore;
   }
-  // Realtime rows (or a new placeholder) that landed while we were reading.
-  const latest = qc.getQueryData(['whatsapp_messages', waId]);
-  if (latest && latest !== prev && rows.length) {
-    const have = new Set(rows.map((m) => m.id));
-    const newest = rows[rows.length - 1];
-    const extra = latest.filter(
-      (m) => !have.has(m.id) && (isTempMessage(m) || compareMessages(m, newest) > 0),
-    );
-    if (extra.length) rows = dedupeMessages(sortMessages([...rows, ...extra]));
+  if (qc.getQueryData(key) !== mergedFrom) {
+    const again = mergeWithCache();
+    rows = fill.length ? prependOlderPage(again.rows, fill) : again.rows;
+    hasOlder = again.hasOlder;
+    // The fill pages reach further back than anything the cache held.
+    const fillOldest = fill.length ? fill.reduce((o, m) => (compareMessages(m, o) < 0 ? m : o)) : null;
+    if (fillOldest && oldestSaved(rows)?.id === fillOldest.id) hasOlder = fillHasMore;
   }
-  qc.setQueryData(messagesMetaKey(waId), { hasOlder });
+  qc.setQueryData(messagesMetaKey(waId), {
+    hasOlder,
+    // Everything from the oldest loaded row up to here came from page reads.
+    contiguousUpTo: pageNewest ?? qc.getQueryData(messagesMetaKey(waId))?.contiguousUpTo ?? null,
+  });
   return rows;
 }
 
@@ -293,26 +304,35 @@ export function useOlderMessages(waId) {
 
   const loadOlder = useCallback(async () => {
     if (!waId || ENV.USE_MOCK) return false;
-    if (inFlight.current) return inFlight.current;
+    // One page read at a time per chat; a read still running for the chat the
+    // user just left must not answer for this one.
+    if (inFlight.current?.waId === waId) return inFlight.current.run;
+    const meta = qc.getQueryData(messagesMetaKey(waId));
+    const rows = qc.getQueryData(['whatsapp_messages', waId]);
+    if (!meta?.hasOlder || !rows) return false;
     const run = (async () => {
-      const meta = qc.getQueryData(messagesMetaKey(waId));
-      const rows = qc.getQueryData(['whatsapp_messages', waId]);
-      if (!meta?.hasOlder || !rows) return false;
       setLoadingOlder(true);
       try {
-        const older = await fetchMessagePage(waId, oldestSaved(rows));
-        qc.setQueryData(['whatsapp_messages', waId], (cur) => prependOlderPage(cur ?? [], older.rows));
-        qc.setQueryData(messagesMetaKey(waId), { hasOlder: older.hasMore });
+        const cursor = oldestSaved(rows);
+        const older = await fetchMessagePage(waId, cursor);
+        // A refetch that dropped the older region meanwhile would leave this
+        // page hanging below a gap; keep it only if it still joins the thread.
+        const cur = qc.getQueryData(['whatsapp_messages', waId]);
+        if (!cur || !cur.some((m) => m.id === cursor?.id)) return Boolean(qc.getQueryData(messagesMetaKey(waId))?.hasOlder);
+        qc.setQueryData(['whatsapp_messages', waId], (c) => prependOlderPage(c ?? [], older.rows));
+        qc.setQueryData(messagesMetaKey(waId), (m) => ({ ...m, hasOlder: older.hasMore }));
         return older.hasMore;
       } catch (err) {
         toast.error(err?.message || 'Could not load older messages');
         return false;
       } finally {
-        setLoadingOlder(false);
-        inFlight.current = null;
+        if (inFlight.current?.run === run) {
+          inFlight.current = null;
+          setLoadingOlder(false);
+        }
       }
     })();
-    inFlight.current = run;
+    inFlight.current = { waId, run };
     return run;
   }, [qc, waId]);
 
