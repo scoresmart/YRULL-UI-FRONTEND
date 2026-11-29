@@ -109,7 +109,8 @@ export function IncomingCallNotification() {
   const pendingCallsQ = useQuery({
     queryKey: ['whatsapp_pending_calls'],
     queryFn: () => whatsappApi.getPendingCalls(),
-    refetchInterval: 10000,
+    // Realtime does the work; a hidden tab polls at a third of the rate.
+    refetchInterval: () => (typeof document !== 'undefined' && document.hidden ? 30000 : 10000),
     refetchIntervalInBackground: true,
     enabled: callState === 'idle' || callState === 'ringing',
   });

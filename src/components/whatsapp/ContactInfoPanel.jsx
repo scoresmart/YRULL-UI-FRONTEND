@@ -339,7 +339,7 @@ export function ContactInfoPanel({ onClose }) {
   const callsQ = useQuery({
     queryKey: ['whatsapp_calls', selectedWaId],
     enabled: Boolean(selectedWaId),
-    queryFn: () => whatsappApi.getCallHistory({ limit: 10 }),
+    queryFn: () => whatsappApi.getCallHistory({ limit: 10, waId: selectedWaId }),
     // An empty response body arrives as {}, which is truthy but has no .filter.
     select: (data) => (Array.isArray(data) ? data : (data?.calls ?? data?.data ?? [])),
     staleTime: 5000,

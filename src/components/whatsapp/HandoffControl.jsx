@@ -78,7 +78,10 @@ export function HandoffControl({ waId }) {
     queryKey: ['handoff', waId],
     queryFn: () => handoffApi.get(waId),
     enabled: Boolean(waId),
-    refetchInterval: 20000,
+    // Handoff state is on the contact row, and the inbox refreshes this query
+    // whenever realtime reports that row changed; the poll is a safety net.
+    refetchInterval: 60000,
+    refetchIntervalInBackground: false,
     retry: false,
   });
   const s = q.data;

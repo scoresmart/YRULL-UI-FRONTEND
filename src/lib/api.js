@@ -201,9 +201,12 @@ export const whatsappApi = {
     }
   },
 
-  async getCallHistory({ limit = 50, direction } = {}) {
+  // waId narrows the list to one contact where the backend supports it; an
+  // older backend ignores the param, so callers still filter client-side.
+  async getCallHistory({ limit = 50, direction, waId } = {}) {
     const params = new URLSearchParams({ limit: String(limit) });
     if (direction) params.set('direction', direction);
+    if (waId) params.set('wa_id', waId);
     try {
       return await apiJSON('GET', `/whatsapp/calls?${params}`);
     } catch (error) {
@@ -400,6 +403,12 @@ export const conversationsApi = {
   // Without a limit the backend returned only the 20 most recent chats, and
   // the inbox couldn't scroll past them.
   list: () => apiJSON('GET', '/whatsapp/conversations?limit=1000'),
+  // Server-side read state, so unread badges agree across devices. Older
+  // backends don't have the route; callers treat a failure as harmless.
+  markRead: (waId, readAt) =>
+    apiJSON('POST', `/whatsapp/conversations/${encodeURIComponent(waId)}/read`, {
+      body: JSON.stringify(readAt ? { read_at: readAt } : {}),
+    }),
 };
 
 // -- Automations API ----------------------------------------------------------

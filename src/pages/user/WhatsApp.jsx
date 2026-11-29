@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ConversationList } from '../../components/whatsapp/ConversationList';
 import { ChatWindow } from '../../components/whatsapp/ChatWindow';
@@ -14,6 +14,14 @@ import { useChatStore } from '../../store/chatStore';
 import { useContacts, useTags, useContactTags } from '../../lib/dataHooks';
 import { cn, formatPhone } from '../../lib/utils';
 import { tagDot } from '../../lib/tagColors';
+import {
+  applyMessageToContacts,
+  applyStatusToContacts,
+  countContactsPerTag,
+  insertMessage,
+  mergeContactRow,
+  updateMessage,
+} from '../../lib/inboxCache';
 import { useIsTutor } from '../../hooks/useIsTutor';
 import { MessageSquare, Loader2, ChevronLeft, ChevronRight, Users, UserCheck, Clock, Plus, GraduationCap } from 'lucide-react';
 
@@ -38,18 +46,14 @@ function LabelsSidebar({ collapsed, onToggle }) {
 
   const tags = tagsQ.data ?? [];
   const contacts = contactsQ.data ?? [];
-  const contactTags = contactTagsQ.data ?? [];
 
   const totalCount = contacts.length;
 
-  const tagCounts = useMemo(() => {
-    const counts = {};
-    for (const tag of tags) {
-      const ids = new Set(contactTags.filter((ct) => ct.tag_id === tag.id).map((ct) => ct.contact_id));
-      counts[tag.id] = contacts.filter((c) => ids.has(c.id)).length;
-    }
-    return counts;
-  }, [tags, contactTags, contacts]);
+  // One pass over contact_tags instead of tags x contactTags x contacts.
+  const tagCounts = useMemo(
+    () => countContactsPerTag(contactsQ.data, contactTagsQ.data),
+    [contactsQ.data, contactTagsQ.data],
+  );
 
   const itemCls = (active) =>
     cn(
@@ -190,9 +194,35 @@ function TutorBar() {
 export function WhatsAppPage() {
   const queryClient = useQueryClient();
   const processingMessages = useRef(new Set());
-  // Coalesce conversation-list invalidations: a burst of inbound messages should
-  // refetch the (1000-row) contact list once, not once per message.
-  const contactsInvalidateTimer = useRef(null);
+  // Realtime events patch the cached list in place. The list is refetched only
+  // when an event names a chat that isn't in it yet (soon, coalesced) and, as
+  // a safety net for computed fields, at most once a minute after activity.
+  const contactsRefetchTimer = useRef({ soon: null, safety: null });
+  const scheduleContactsRefetch = useCallback(
+    (urgent) => {
+      const timers = contactsRefetchTimer.current;
+      const run = () => {
+        clearTimeout(timers.soon);
+        clearTimeout(timers.safety);
+        timers.soon = null;
+        timers.safety = null;
+        queryClient.invalidateQueries({ queryKey: ['whatsapp_contacts'] });
+      };
+      if (urgent) {
+        if (!timers.soon) timers.soon = setTimeout(run, 1500);
+      } else if (!timers.safety && !timers.soon) {
+        timers.safety = setTimeout(run, 60000);
+      }
+    },
+    [queryClient],
+  );
+  useEffect(
+    () => () => {
+      clearTimeout(contactsRefetchTimer.current.soon);
+      clearTimeout(contactsRefetchTimer.current.safety);
+    },
+    [],
+  );
   const selectedWaId = useChatStore((s) => s.selectedWaId);
   const setSelectedWaId = useChatStore((s) => s.setSelectedWaId);
   const wa = useWhatsAppIntegration();
@@ -284,54 +314,68 @@ export function WhatsAppPage() {
             );
           }
 
-          queryClient.setQueryData(['whatsapp_messages', waId], (oldData) => {
-            if (!oldData) return [newMsg];
-            const exists = oldData.some((msg) => {
-              if (msg.id && newMsg.id && msg.id === newMsg.id) return true;
-              return (
-                msg.body === newMsg.body &&
-                msg.created_at === newMsg.created_at &&
-                msg.direction === newMsg.direction &&
-                msg.wa_id === newMsg.wa_id
-              );
-            });
-            if (exists) return oldData;
-            const updated = [...oldData, newMsg].sort(
-              (a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0),
-            );
-            const seenIds = new Set();
-            const deduped = updated.filter((msg) => {
-              if (msg.id) {
-                if (seenIds.has(msg.id)) return false;
-                seenIds.add(msg.id);
-              }
-              return true;
-            });
-            const seenContent = new Set();
-            return deduped.filter((msg) => {
-              const key = `${msg.body || '[no body]'}_${msg.created_at}_${msg.direction}_${msg.wa_id}`;
-              if (seenContent.has(key)) return false;
-              seenContent.add(key);
-              return true;
-            });
+          // Only a chat that has been opened has a cached thread; others load
+          // their newest page when opened.
+          // A chat whose first page is being read right now gets the row too,
+          // so the read (which merges against the cache) can't miss it.
+          const firstRead =
+            queryClient.getQueryData(['whatsapp_messages', waId]) === undefined &&
+            queryClient.getQueryState(['whatsapp_messages', waId])?.fetchStatus === 'fetching';
+          queryClient.setQueryData(['whatsapp_messages', waId], (oldData) =>
+            insertMessage(oldData ?? (firstRead ? [] : undefined), newMsg),
+          );
+          let found = false;
+          queryClient.setQueryData(['whatsapp_contacts'], (list) => {
+            const res = applyMessageToContacts(list, newMsg, { openWaId: openChat });
+            found = res.found;
+            return res.list;
           });
-          if (!contactsInvalidateTimer.current) {
-            contactsInvalidateTimer.current = setTimeout(() => {
-              contactsInvalidateTimer.current = null;
-              queryClient.invalidateQueries({ queryKey: ['whatsapp_contacts'] });
-            }, 1500);
-          }
+          scheduleContactsRefetch(!found);
         }
       } catch (error) {
         console.error('Error processing real-time message:', error);
       }
     },
-    onContactUpdate: () => {
+    onMessageUpdate: (payload) => {
       try {
-        queryClient.invalidateQueries({ queryKey: ['whatsapp_contacts'] });
+        const row = payload.new;
+        if (!row?.wa_id) return;
+        // Delivery/read ticks, reactions, pins and deletes from other tabs.
+        queryClient.setQueryData(['whatsapp_messages', row.wa_id], (oldData) => updateMessage(oldData, row));
+        queryClient.setQueryData(['whatsapp_contacts'], (list) => applyStatusToContacts(list, row));
+      } catch (error) {
+        console.error('Error processing real-time message update:', error);
+      }
+    },
+    onContactUpdate: (payload) => {
+      try {
+        const row = payload.new;
+        if (!row?.wa_id) {
+          scheduleContactsRefetch(false);
+          return;
+        }
+        let found = false;
+        queryClient.setQueryData(['whatsapp_contacts'], (list) => {
+          const res = mergeContactRow(list, row);
+          found = res.found;
+          return res.list;
+        });
+        // A new chat needs the server's computed fields (and tutor filtering);
+        // an update to one we don't list is picked up by the safety refetch.
+        scheduleContactsRefetch(!found && payload.eventType === 'INSERT');
+        // Handoff state lives on the contact row; refresh the open chat's.
+        if (row.wa_id === useChatStore.getState().selectedWaId) {
+          queryClient.invalidateQueries({ queryKey: ['handoff', row.wa_id] });
+        }
       } catch {
         /* a missed refresh is picked up by the next one */
       }
+    },
+    // The socket dropped and came back: fill whatever was missed with one
+    // refetch of the list and of any open thread (newest page, merged).
+    onResubscribe: () => {
+      queryClient.invalidateQueries({ queryKey: ['whatsapp_contacts'] });
+      queryClient.invalidateQueries({ queryKey: ['whatsapp_messages'], refetchType: 'active' });
     },
   });
 

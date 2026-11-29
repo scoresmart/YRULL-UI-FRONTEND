@@ -158,8 +158,38 @@ function formatCallDuration(seconds) {
 // Inbound media is stored as Meta's media id, not a URL; fetch the file through
 // the backend and hand back an object URL. Rows that already carry media_url
 // (and every text message) skip the request entirely.
-function useMediaSrc(msg) {
-  const needsFetch = Boolean(msg && !msg.media_url && msg.media_id && msg.wa_message_id);
+// True once the element has come within a screen or so of the viewport, and
+// stays true. Without IntersectionObserver (old browsers, tests) it is true
+// straight away, which is how media always loaded before.
+function useNearViewport(ref, enabled) {
+  const [near, setNear] = useState(() => typeof IntersectionObserver === 'undefined');
+  useEffect(() => {
+    if (!enabled || near) return undefined;
+    const el = ref.current;
+    if (!el) return undefined;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setNear(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: '800px 0px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [ref, enabled, near]);
+  return near;
+}
+
+const hasFetchableMedia = (msg) => Boolean(msg && !msg.media_url && msg.media_id && msg.wa_message_id);
+
+// visible=false holds the download until the bubble scrolls near the screen,
+// so opening a chat no longer pulls every photo and voice note in it at once.
+// A file already fetched is served from the cache either way.
+function useMediaSrc(msg, visible = true) {
+  const fetchable = hasFetchableMedia(msg);
+  const needsFetch = fetchable && visible;
   const { data: blob, isLoading, error } = useQuery({
     queryKey: ['wa-media', msg?.wa_message_id],
     queryFn: () => whatsappApi.getMessageMedia(msg.wa_message_id),
@@ -176,7 +206,9 @@ function useMediaSrc(msg) {
   useEffect(() => () => objectUrl && URL.revokeObjectURL(objectUrl), [objectUrl]);
   return {
     src: msg?.media_url || objectUrl,
-    loading: needsFetch && isLoading,
+    // Not yet near the screen counts as loading, so the bubble keeps the
+    // media's placeholder size and the thread doesn't jump when it arrives.
+    loading: fetchable && (visible ? isLoading : !blob),
     // Older than WhatsApp keeps media (30 days) and never saved by Yrull.
     expired: error?.status === 410,
   };
@@ -970,7 +1002,9 @@ export const MessageBubble = memo(function MessageBubble({
   activeMatch = false,
   quoted = null,
 }) {
-  const media = useMediaSrc(msg);
+  const rootRef = useRef(null);
+  const nearViewport = useNearViewport(rootRef, hasFetchableMedia(msg));
+  const media = useMediaSrc(msg, nearViewport);
   const actions = useContext(MessageActionsContext);
   if (!msg) return null;
 
@@ -992,6 +1026,7 @@ export const MessageBubble = memo(function MessageBubble({
 
   return (
     <div
+      ref={rootRef}
       className={cn(
         'flex w-full flex-col',
         inbound ? 'items-start' : 'items-end',
