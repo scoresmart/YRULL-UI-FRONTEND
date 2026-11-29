@@ -1,8 +1,22 @@
+import { Suspense } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { Sidebar } from './Sidebar';
 import { TopNav } from './TopNav';
 import { SidebarProvider } from './SidebarContext';
 import { cn } from '../../lib/utils';
+import { Skeleton } from '../ui/skeleton';
+
+// Shown inside the layout while a page's code downloads, so moving between
+// pages keeps the sidebar and top bar instead of blanking the whole screen.
+function PageFallback() {
+  return (
+    <div className="space-y-3">
+      <Skeleton className="h-8 w-48" />
+      <Skeleton className="h-4 w-full max-w-md" />
+      <Skeleton className="h-4 w-3/4 max-w-md" />
+    </div>
+  );
+}
 
 function UserLayoutContent() {
   const location = useLocation();
@@ -11,7 +25,9 @@ function UserLayoutContent() {
     <div className={cn('min-h-screen transition-all duration-300', collapsed ? 'lg:ml-16' : 'lg:ml-[260px]')}>
       <TopNav />
       <main className="px-4 py-4 sm:px-6 sm:py-6 lg:px-8 lg:py-8">
-        <Outlet />
+        <Suspense fallback={<PageFallback />}>
+          <Outlet />
+        </Suspense>
       </main>
     </div>
   );

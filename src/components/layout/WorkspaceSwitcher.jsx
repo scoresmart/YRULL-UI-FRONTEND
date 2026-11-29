@@ -14,9 +14,23 @@ export function WorkspaceSwitcher() {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
 
+  const authed = useAuthStore((s) => s.status === 'authed');
+
+  // The list only shows when the menu opens, so keep it off the startup path:
+  // fetch once the profile is in and the browser is idle (and again on open).
   useEffect(() => {
-    fetchWorkspaces();
-  }, [fetchWorkspaces]);
+    if (!authed) return undefined;
+    if (typeof window.requestIdleCallback === 'function') {
+      const handle = window.requestIdleCallback(() => fetchWorkspaces(), { timeout: 4000 });
+      return () => window.cancelIdleCallback(handle);
+    }
+    const handle = window.setTimeout(() => fetchWorkspaces(), 1500);
+    return () => window.clearTimeout(handle);
+  }, [authed, fetchWorkspaces]);
+
+  useEffect(() => {
+    if (open) fetchWorkspaces();
+  }, [open, fetchWorkspaces]);
 
   useEffect(() => {
     function handleClick(e) {

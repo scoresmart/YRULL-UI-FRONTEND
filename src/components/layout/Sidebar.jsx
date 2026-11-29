@@ -31,6 +31,7 @@ import { useIsDesktop } from '../../hooks/useMediaQuery';
 import { useAdsAccess } from '../../hooks/useAdsAccess';
 import { useSupportTicketsAccess } from '../../hooks/useSupportTicketsAccess';
 import { useIsTutor, TUTOR_HOME } from '../../hooks/useIsTutor';
+import { preloadRoute } from '../../lib/routeChunks';
 
 const nav = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -113,6 +114,8 @@ export function Sidebar() {
               key={item.to}
               to={item.to}
               end={item.to === '/dashboard'}
+              onMouseEnter={() => preloadRoute(item.to)}
+              onFocus={() => preloadRoute(item.to)}
               onClick={() => {
                 if (!isDesktop) close();
               }}
@@ -187,6 +190,8 @@ export function Sidebar() {
                     to={item.to}
                     end={item.to === '/dashboard'}
                     title={item.label}
+                    onMouseEnter={() => preloadRoute(item.to)}
+                    onFocus={() => preloadRoute(item.to)}
                     className={({ isActive }) =>
                       cn(
                         'flex h-10 w-10 items-center justify-center rounded-lg text-[#E5E5E5] transition-colors hover:bg-[#1A1A1A] hover:text-white',

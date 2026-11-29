@@ -2,82 +2,55 @@ import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { ProtectedRoute } from './components/auth/ProtectedRoute';
 import { SessionExpiredModal } from './components/auth/SessionExpiredModal';
-import { UserLayout } from './components/layout/UserLayout';
 import { PublicLayout } from './components/layout/PublicLayout';
 import { useAuth } from './hooks/useAuth';
 import { Skeleton } from './components/ui/skeleton';
+import { loaders } from './lib/routeChunks';
 
-const LoginPage = lazy(() => import('./pages/auth/LoginPage').then((m) => ({ default: m.LoginPage })));
-const RegisterPage = lazy(() => import('./pages/auth/RegisterPage').then((m) => ({ default: m.RegisterPage })));
-const OnboardingPage = lazy(() => import('./pages/auth/OnboardingPage').then((m) => ({ default: m.OnboardingPage })));
-const ForgotPasswordPage = lazy(() =>
-  import('./pages/auth/ForgotPasswordPage').then((m) => ({ default: m.ForgotPasswordPage })),
-);
-const ResetPasswordPage = lazy(() =>
-  import('./pages/auth/ResetPasswordPage').then((m) => ({ default: m.ResetPasswordPage })),
-);
-const VerifyEmailPage = lazy(() =>
-  import('./pages/auth/VerifyEmailPage').then((m) => ({ default: m.VerifyEmailPage })),
-);
-const AcceptInvitePage = lazy(() =>
-  import('./pages/auth/AcceptInvitePage').then((m) => ({ default: m.AcceptInvitePage })),
-);
-const AuthFacebookCallbackPage = lazy(() =>
-  import('./pages/auth/AuthFacebookCallbackPage').then((m) => ({ default: m.AuthFacebookCallbackPage })),
-);
-const AdminLayout = lazy(() => import('./components/layout/AdminLayout').then((m) => ({ default: m.AdminLayout })));
-const DashboardPage = lazy(() => import('./pages/user/Dashboard').then((m) => ({ default: m.DashboardPage })));
-const WhatsAppPage = lazy(() => import('./pages/user/WhatsApp').then((m) => ({ default: m.WhatsAppPage })));
-const InstagramPage = lazy(() => import('./pages/user/Instagram').then((m) => ({ default: m.InstagramPage })));
-const CallLogsPage = lazy(() => import('./pages/user/CallLogs').then((m) => ({ default: m.CallLogsPage })));
-const ContactsPage = lazy(() => import('./pages/user/Contacts').then((m) => ({ default: m.ContactsPage })));
-const TagsPage = lazy(() => import('./pages/user/Tags').then((m) => ({ default: m.TagsPage })));
-const AudiencesPage = lazy(() => import('./pages/user/Audiences').then((m) => ({ default: m.AudiencesPage })));
-const AutomationsPage = lazy(() => import('./pages/user/Automations').then((m) => ({ default: m.AutomationsPage })));
-const AutomationBuilderPage = lazy(() =>
-  import('./pages/user/AutomationBuilder').then((m) => ({ default: m.AutomationBuilderPage })),
-);
-const SupportTicketsPage = lazy(() =>
-  import('./pages/user/SupportTickets').then((m) => ({ default: m.SupportTicketsPage })),
-);
-const SettingsPage = lazy(() => import('./pages/user/Settings').then((m) => ({ default: m.SettingsPage })));
-const IntegrationsPage = lazy(() => import('./pages/user/Integrations').then((m) => ({ default: m.IntegrationsPage })));
-const FreeAssessmentPage = lazy(() =>
-  import('./pages/user/FreeAssessment').then((m) => ({ default: m.FreeAssessmentPage })),
-);
-const CommentsPage = lazy(() => import('./pages/user/Comments').then((m) => ({ default: m.CommentsPage })));
-const BroadcastsPage = lazy(() => import('./pages/user/Broadcasts').then((m) => ({ default: m.BroadcastsPage })));
-const BroadcastComposerPage = lazy(() =>
-  import('./pages/user/BroadcastComposer').then((m) => ({ default: m.BroadcastComposerPage })),
-);
-const BroadcastDetailPage = lazy(() =>
-  import('./pages/user/BroadcastDetail').then((m) => ({ default: m.BroadcastDetailPage })),
-);
-const MetaAdsPage = lazy(() => import('./pages/user/MetaAds').then((m) => ({ default: m.MetaAdsPage })));
-const SocialPage = lazy(() => import('./pages/user/Social').then((m) => ({ default: m.SocialPage })));
-const WhatsAppTemplatesPage = lazy(() =>
-  import('./pages/user/WhatsAppTemplates').then((m) => ({ default: m.WhatsAppTemplatesPage })),
-);
-const WhatsAppTemplateComposerPage = lazy(() =>
-  import('./pages/user/WhatsAppTemplateComposer').then((m) => ({ default: m.WhatsAppTemplateComposerPage })),
-);
-const AdminDashboardPage = lazy(() =>
-  import('./pages/admin/AdminDashboard').then((m) => ({ default: m.AdminDashboardPage })),
-);
-const PrivacyPolicyPage = lazy(() =>
-  import('./pages/legal/PrivacyPolicy').then((m) => ({ default: m.PrivacyPolicyPage })),
-);
-const TermsOfServicePage = lazy(() =>
-  import('./pages/legal/TermsOfService').then((m) => ({ default: m.TermsOfServicePage })),
-);
-const DataDeletionPage = lazy(() =>
-  import('./pages/legal/DataDeletion').then((m) => ({ default: m.DataDeletionPage })),
-);
-const HomePage = lazy(() => import('./pages/marketing/HomePage').then((m) => ({ default: m.HomePage })));
-const FeaturesPage = lazy(() => import('./pages/marketing/FeaturesPage').then((m) => ({ default: m.FeaturesPage })));
-const PricingPage = lazy(() => import('./pages/marketing/PricingPage').then((m) => ({ default: m.PricingPage })));
-const AboutPage = lazy(() => import('./pages/marketing/AboutPage').then((m) => ({ default: m.AboutPage })));
-const ContactPage = lazy(() => import('./pages/marketing/ContactPage').then((m) => ({ default: m.ContactPage })));
+function lazyPage(key, exportName) {
+  return lazy(() => loaders[key]().then((m) => ({ default: m[exportName] })));
+}
+
+const LoginPage = lazyPage('LoginPage', 'LoginPage');
+const RegisterPage = lazyPage('RegisterPage', 'RegisterPage');
+const OnboardingPage = lazyPage('OnboardingPage', 'OnboardingPage');
+const ForgotPasswordPage = lazyPage('ForgotPasswordPage', 'ForgotPasswordPage');
+const ResetPasswordPage = lazyPage('ResetPasswordPage', 'ResetPasswordPage');
+const VerifyEmailPage = lazyPage('VerifyEmailPage', 'VerifyEmailPage');
+const AcceptInvitePage = lazyPage('AcceptInvitePage', 'AcceptInvitePage');
+const AuthFacebookCallbackPage = lazyPage('AuthFacebookCallbackPage', 'AuthFacebookCallbackPage');
+const UserLayout = lazyPage('UserLayout', 'UserLayout');
+const AdminLayout = lazyPage('AdminLayout', 'AdminLayout');
+const DashboardPage = lazyPage('DashboardPage', 'DashboardPage');
+const WhatsAppPage = lazyPage('WhatsAppPage', 'WhatsAppPage');
+const InstagramPage = lazyPage('InstagramPage', 'InstagramPage');
+const CallLogsPage = lazyPage('CallLogsPage', 'CallLogsPage');
+const ContactsPage = lazyPage('ContactsPage', 'ContactsPage');
+const TagsPage = lazyPage('TagsPage', 'TagsPage');
+const AudiencesPage = lazyPage('AudiencesPage', 'AudiencesPage');
+const AutomationsPage = lazyPage('AutomationsPage', 'AutomationsPage');
+const AutomationBuilderPage = lazyPage('AutomationBuilderPage', 'AutomationBuilderPage');
+const SupportTicketsPage = lazyPage('SupportTicketsPage', 'SupportTicketsPage');
+const SettingsPage = lazyPage('SettingsPage', 'SettingsPage');
+const IntegrationsPage = lazyPage('IntegrationsPage', 'IntegrationsPage');
+const FreeAssessmentPage = lazyPage('FreeAssessmentPage', 'FreeAssessmentPage');
+const CommentsPage = lazyPage('CommentsPage', 'CommentsPage');
+const BroadcastsPage = lazyPage('BroadcastsPage', 'BroadcastsPage');
+const BroadcastComposerPage = lazyPage('BroadcastComposerPage', 'BroadcastComposerPage');
+const BroadcastDetailPage = lazyPage('BroadcastDetailPage', 'BroadcastDetailPage');
+const MetaAdsPage = lazyPage('MetaAdsPage', 'MetaAdsPage');
+const SocialPage = lazyPage('SocialPage', 'SocialPage');
+const WhatsAppTemplatesPage = lazyPage('WhatsAppTemplatesPage', 'WhatsAppTemplatesPage');
+const WhatsAppTemplateComposerPage = lazyPage('WhatsAppTemplateComposerPage', 'WhatsAppTemplateComposerPage');
+const AdminDashboardPage = lazyPage('AdminDashboardPage', 'AdminDashboardPage');
+const PrivacyPolicyPage = lazyPage('PrivacyPolicyPage', 'PrivacyPolicyPage');
+const TermsOfServicePage = lazyPage('TermsOfServicePage', 'TermsOfServicePage');
+const DataDeletionPage = lazyPage('DataDeletionPage', 'DataDeletionPage');
+const HomePage = lazyPage('HomePage', 'HomePage');
+const FeaturesPage = lazyPage('FeaturesPage', 'FeaturesPage');
+const PricingPage = lazyPage('PricingPage', 'PricingPage');
+const AboutPage = lazyPage('AboutPage', 'AboutPage');
+const ContactPage = lazyPage('ContactPage', 'ContactPage');
 
 function PageLoader() {
   return (
