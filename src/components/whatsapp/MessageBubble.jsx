@@ -747,48 +747,118 @@ function DeliveryStatus({ status }) {
 }
 
 // A message typed to a closed 24-hour window goes out as an auto-made
-// template (backend inbox_templates). Under it: Waiting for approval ->
-// Template approved -> Delivered. template_state comes from the backend.
-const TEMPLATE_STEPS = ['Waiting for approval', 'Template approved', 'Delivered'];
+// template (backend inbox_templates). Under it, one small status pill:
+// Awaiting approval -> Approved -> Delivered. Tapping it explains.
+const TEMPLATE_STEPS = ['Awaiting approval', 'Template approved', 'Delivered'];
+const PILL_TEXT = {
+  wait: 'Awaiting approval',
+  approved: 'Approved · sending',
+  delivered: 'Delivered',
+  read: 'Read',
+  text: 'Sent',
+  warn: 'Not approved',
+  error: 'Not delivered',
+};
+
+function pillKind(stage, msg) {
+  if (stage.tone === 'error') return 'error';
+  if (stage.tone === 'warn') return 'warn';
+  if (stage.step === 2) return msg.status === 'read' ? 'read' : 'delivered';
+  if (msg.template_state === 'text') return 'text';
+  if (stage.step === 1) return 'approved';
+  return 'wait';
+}
 
 function TemplateStages({ msg }) {
+  const [open, setOpen] = useState(false);
   const stage = templateStage(msg);
   if (!stage) return null;
-  const color =
-    stage.tone === 'error' ? 'text-red-600' : stage.tone === 'warn' ? 'text-amber-700' : 'text-gray-500';
+  const kind = pillKind(stage, msg);
+  const style =
+    kind === 'error'
+      ? 'bg-red-50 text-red-700 ring-red-200'
+      : kind === 'warn' || kind === 'wait'
+        ? 'bg-amber-50 text-amber-800 ring-amber-200'
+        : 'bg-emerald-50 text-emerald-800 ring-emerald-200';
+  const Icon = kind === 'error' || kind === 'warn' ? Info : kind === 'wait' ? Clock : kind === 'approved' || kind === 'text' ? Check : CheckCheck;
   return (
-    <div
-      className={cn('mt-1 flex flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 text-[11px]', color)}
-      data-testid="template-stages"
-      aria-label={`Template: ${stage.label}`}
-    >
-      {stage.tone === 'error' ? (
-        <>
-          <Info className="h-3 w-3" />
-          <span>{stage.label}</span>
-        </>
-      ) : (
-        TEMPLATE_STEPS.map((label, i) => {
-          const done = i <= stage.step;
-          const current = i === stage.step;
-          return (
-            <span key={label} className="flex items-center gap-1">
-              {i > 0 ? <span className={cn('h-px w-3', done ? 'bg-[#25D366]' : 'bg-gray-300')} /> : null}
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className={cn(
+          'mt-1 inline-flex items-center gap-1.5 rounded-full px-2 py-[3px] text-[11px] font-medium leading-none ring-1 transition-colors hover:brightness-95',
+          style,
+        )}
+        data-testid="template-stages"
+        aria-label={`Template: ${stage.label}`}
+      >
+        <Icon className={cn('h-3 w-3', kind === 'wait' && 'animate-pulse')} />
+        <span>{PILL_TEXT[kind]}</span>
+        {kind !== 'error' ? (
+          <span className="ml-0.5 flex items-center gap-[3px]" aria-hidden="true">
+            {TEMPLATE_STEPS.map((label, i) => (
               <span
-                className={cn(
-                  'h-1.5 w-1.5 rounded-full',
-                  done ? (current && stage.step === 0 ? 'bg-amber-400 animate-pulse' : 'bg-[#25D366]') : 'bg-gray-300',
-                )}
+                key={label}
+                className={cn('h-1.5 w-1.5 rounded-full', i <= stage.step ? 'bg-current' : 'bg-current opacity-25')}
               />
-              <span className={cn(current ? 'font-medium text-gray-700' : done ? 'text-gray-500' : 'text-gray-400')}>
-                {current && stage.step !== 0 ? stage.label : label}
-              </span>
-            </span>
-          );
-        })
-      )}
-      {stage.tone === 'warn' ? <span className="basis-full text-right">{stage.label}</span> : null}
-    </div>
+            ))}
+          </span>
+        ) : null}
+      </button>
+      <DialogPrimitive.Root open={open} onOpenChange={setOpen}>
+        <DialogPrimitive.Portal>
+          <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/40" />
+          <DialogPrimitive.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-32px)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-xl bg-white p-5 shadow-xl focus:outline-none">
+            <DialogPrimitive.Title className="text-[15px] font-semibold text-gray-900">
+              Sent as a WhatsApp template
+            </DialogPrimitive.Title>
+            <DialogPrimitive.Description className="mt-1.5 text-[13px] leading-relaxed text-gray-600">
+              This contact hasn&apos;t messaged in the last 24 hours, so WhatsApp only allows an approved template.
+              Your message was turned into one and sent to Meta for approval. It is delivered as soon as Meta
+              approves it, or straight away as a normal message if they reply first.
+            </DialogPrimitive.Description>
+            <ol className="mt-4 space-y-2.5">
+              {TEMPLATE_STEPS.map((label, i) => {
+                const done = stage.step >= 0 && i <= stage.step;
+                const current = i === stage.step;
+                return (
+                  <li key={label} className="flex items-center gap-2.5 text-[13px]">
+                    <span
+                      className={cn(
+                        'flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-semibold',
+                        done ? 'bg-[#25D366] text-white' : 'bg-gray-100 text-gray-400',
+                      )}
+                    >
+                      {done && !current ? <Check className="h-3 w-3" /> : i + 1}
+                    </span>
+                    <span className={cn(current ? 'font-semibold text-gray-900' : done ? 'text-gray-700' : 'text-gray-400')}>
+                      {label}
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
+            {stage.tone === 'warn' || stage.tone === 'error' ? (
+              <p
+                className={cn(
+                  'mt-4 rounded-lg px-3 py-2 text-[12px] leading-relaxed',
+                  stage.tone === 'error' ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-800',
+                )}
+              >
+                {stage.label}
+                {msg.error_title && stage.tone === 'warn' ? ` (${msg.error_title})` : ''}
+              </p>
+            ) : null}
+            <div className="mt-5 flex justify-end">
+              <DialogPrimitive.Close className="rounded-lg bg-[#008069] px-4 py-2 text-[13px] font-medium text-white hover:bg-[#006e5a]">
+                Got it
+              </DialogPrimitive.Close>
+            </div>
+          </DialogPrimitive.Content>
+        </DialogPrimitive.Portal>
+      </DialogPrimitive.Root>
+    </>
   );
 }
 

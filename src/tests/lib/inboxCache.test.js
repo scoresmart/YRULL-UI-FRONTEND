@@ -187,3 +187,14 @@ describe('contact list patches', () => {
     expect(countContactsPerTag(list, contactTags)).toEqual({ t1: 2 });
   });
 });
+
+describe('insertMessage replaces our own placeholder', () => {
+  it('swaps the temp_ row for the saved one instead of adding a second', async () => {
+    const { insertMessage } = await import('../../lib/inboxCache');
+    const temp = { id: 'temp_1', direction: 'outbound', body: 'Hi', created_at: '2026-11-30T10:00:00.000Z', wa_id: '61' };
+    const saved = { id: 'row-1', direction: 'outbound', body: 'Hi', created_at: '2026-11-30T10:00:01.000Z', wa_id: '61' };
+    const out = insertMessage([temp], saved);
+    expect(out).toHaveLength(1);
+    expect(out[0].id).toBe('row-1');
+  });
+});

@@ -137,6 +137,12 @@ export function insertMessage(prev, row) {
     );
   });
   if (exists) return prev;
+  // Our own send: the saved row replaces its on-screen placeholder (temp_ id,
+  // same text) instead of showing next to it until the next refetch.
+  if (row.direction === 'outbound') {
+    const i = prev.findIndex((m) => isTempMessage(m) && m.body === row.body);
+    if (i !== -1) return sortMessages(prev.map((m, j) => (j === i ? row : m)));
+  }
   const last = prev[prev.length - 1];
   // The common case: the new row is the newest, so append without a sort.
   if (!last || compareMessages(last, row) <= 0) return [...prev, row];
