@@ -7,8 +7,26 @@ import { queryClient } from '../../lib/queryClient';
 
 // Radix Dialog is only needed once a session expires; keep it out of the
 // startup bundle that every page (including the marketing site) loads.
+// Sessions usually expire long after boot, often after a deploy has replaced
+// the hashed chunk files. If the dialog's chunk can no longer be fetched, do
+// what its button would do with a full page load (which also picks up the new
+// build) instead of letting the failed import reach the error boundary.
+function ReloadToLogin() {
+  useEffect(() => {
+    useAuthStore.setState({ session: null, profile: null, status: 'guest', workspaces: [], activeWorkspaceId: null });
+    queryClient.clear();
+    window.location.assign('/login');
+  }, []);
+  return null;
+}
+
 const SessionExpiredDialog = lazy(() =>
-  import('./SessionExpiredDialog').then((m) => ({ default: m.SessionExpiredDialog })),
+  import('./SessionExpiredDialog')
+    .then((m) => ({ default: m.SessionExpiredDialog }))
+    .catch((err) => {
+      console.warn('Session-expired dialog failed to load; reloading to /login:', err?.message ?? err);
+      return { default: ReloadToLogin };
+    }),
 );
 
 export function SessionExpiredModal() {
