@@ -45,6 +45,30 @@ export default defineConfig(({ mode }) => {
         },
       },
     },
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              // Libraries every page needs, in a few long-lived chunks: they keep
+              // their hash across app deploys, so returning users load them from
+              // cache, and the entry is a handful of requests instead of a dozen.
+              {
+                name: 'vendor-react',
+                test: /node_modules[\\/](react|react-dom|scheduler|react-router|react-router-dom|@remix-run)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'vendor-query',
+                test: /node_modules[\\/]@tanstack[\\/](query-core|react-query)[\\/]/,
+                priority: 20,
+              },
+              { name: 'vendor-supabase', test: /node_modules[\\/]@supabase[\\/]/, priority: 20 },
+            ],
+          },
+        },
+      },
+    },
     test: {
       globals: true,
       environment: 'jsdom',

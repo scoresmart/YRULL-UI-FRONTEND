@@ -1,12 +1,33 @@
-import { useState, useEffect } from 'react';
+import { lazy, Suspense, useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { LogIn, Clock } from 'lucide-react';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '../ui/dialog';
-import { Button } from '../ui/button';
 import { useAuthStore } from '../../store/authStore';
 import { supabase } from '../../lib/supabase';
 import { isRealSupabaseClient } from '../../lib/authConfig';
 import { queryClient } from '../../lib/queryClient';
+
+// Radix Dialog is only needed once a session expires; keep it out of the
+// startup bundle that every page (including the marketing site) loads.
+// Sessions usually expire long after boot, often after a deploy has replaced
+// the hashed chunk files. If the dialog's chunk can no longer be fetched, do
+// what its button would do with a full page load (which also picks up the new
+// build) instead of letting the failed import reach the error boundary.
+function ReloadToLogin() {
+  useEffect(() => {
+    useAuthStore.setState({ session: null, profile: null, status: 'guest', workspaces: [], activeWorkspaceId: null });
+    queryClient.clear();
+    window.location.assign('/login');
+  }, []);
+  return null;
+}
+
+const SessionExpiredDialog = lazy(() =>
+  import('./SessionExpiredDialog')
+    .then((m) => ({ default: m.SessionExpiredDialog }))
+    .catch((err) => {
+      console.warn('Session-expired dialog failed to load; reloading to /login:', err?.message ?? err);
+      return { default: ReloadToLogin };
+    }),
+);
 
 export function SessionExpiredModal() {
   const [show, setShow] = useState(false);
@@ -35,22 +56,10 @@ export function SessionExpiredModal() {
     navigate('/login', { replace: true });
   }
 
+  if (!show) return null;
   return (
-    <Dialog open={show} onOpenChange={setShow}>
-      <DialogContent className="max-w-sm">
-        <DialogHeader>
-          <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-amber-50">
-            <Clock className="h-7 w-7 text-amber-600" />
-          </div>
-          <DialogTitle className="text-center">Session expired</DialogTitle>
-          <DialogDescription className="text-center">
-            Your session has expired. Please log in again to continue.
-          </DialogDescription>
-        </DialogHeader>
-        <Button onClick={handleLogin} className="mt-4 w-full gap-1.5">
-          <LogIn className="h-4 w-4" /> Log in again
-        </Button>
-      </DialogContent>
-    </Dialog>
+    <Suspense fallback={null}>
+      <SessionExpiredDialog open={show} onOpenChange={setShow} onLogin={handleLogin} />
+    </Suspense>
   );
 }

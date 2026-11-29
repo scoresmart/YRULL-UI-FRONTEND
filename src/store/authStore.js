@@ -2,7 +2,34 @@ import { create } from 'zustand';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import { ENV } from '../lib/env';
-import { mockProfiles } from '../lib/mockData';
+
+// Mock fixtures are only used with VITE_USE_MOCK=true; load them on demand so
+// they stay out of the startup bundle.
+const loadMockProfiles = () => import('../lib/mockData').then((m) => m.mockProfiles);
+
+/**
+ * The signed-in user's id without a network round-trip. getSession() reads the
+ * stored session (refreshing it only when expired); getUser() asks the auth
+ * server every time, which put a whole extra request in front of the profile
+ * load on every page open. The profile/workspace reads that follow are checked
+ * by RLS against the JWT, so a stale local id cannot read someone else's row.
+ */
+async function currentUserId(stateSession) {
+  const fromState = stateSession?.user?.id;
+  if (fromState) return fromState;
+  const { data } = await supabase.auth.getSession();
+  const fromSession = data?.session?.user?.id;
+  if (fromSession) return fromSession;
+  const { data: userData, error } = await supabase.auth.getUser();
+  if (!userData?.user?.id && error) console.warn('No user ID found', error.message ?? '');
+  return userData?.user?.id ?? null;
+}
+
+// Profile + its workspace in one request (profiles.workspace_id -> workspaces).
+// `!workspace_id` names the FK so PostgREST does not confuse it with
+// workspaces.owner_id. If the embed is rejected (older schema cache), the
+// caller falls back to the two-step read.
+const PROFILE_WITH_WORKSPACE = '*, workspace:workspaces!workspace_id(id, name, slug)';
 
 /** PostgREST / supabase-js sometimes returns scalar UUIDs in odd shapes — normalize for truthiness checks. */
 function normalizeRpcWorkspaceId(data) {
@@ -17,6 +44,7 @@ function normalizeRpcWorkspaceId(data) {
 }
 
 let _profileInFlight = null;
+let _workspacesInFlight = null;
 
 export const useAuthStore = create((set, get) => ({
   session: null,
@@ -68,19 +96,26 @@ export const useAuthStore = create((set, get) => ({
 
   _loadProfile: async () => {
     if (ENV.USE_MOCK) {
+      const mockProfiles = await loadMockProfiles();
       const profile = mockProfiles.find((p) => p.role === 'user') ?? mockProfiles[0];
       set({ profile });
       return profile;
     }
     try {
-      const { data, error: userError } = await supabase.auth.getUser();
-      const userId = data?.user?.id;
+      const userId = await currentUserId(get().session);
       if (!userId) {
         // Usually transient (auth lock / network) — leave any loaded profile alone.
-        console.warn('No user ID found', userError?.message ?? '');
         return null;
       }
-      const { data: profile, error } = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle();
+      let { data: profile, error } = await supabase
+        .from('profiles')
+        .select(PROFILE_WITH_WORKSPACE)
+        .eq('id', userId)
+        .maybeSingle();
+      const embedded = !error;
+      if (error) {
+        ({ data: profile, error } = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle());
+      }
 
       if (error) {
         console.error('Error fetching profile:', {
@@ -99,8 +134,11 @@ export const useAuthStore = create((set, get) => ({
         return null;
       }
 
-      // Fetch workspace info if profile has workspace_id
-      if (profile.workspace_id) {
+      if (embedded) {
+        // The embed returns null when there is no workspace row; keep the old
+        // shape (no `workspace` key) in that case.
+        if (!profile.workspace) delete profile.workspace;
+      } else if (profile.workspace_id) {
         const { data: workspace } = await supabase
           .from('workspaces')
           .select('id, name, slug')
@@ -217,6 +255,7 @@ export const useAuthStore = create((set, get) => ({
    */
   resolveWorkspaceIdForInstagram: async () => {
     if (ENV.USE_MOCK) {
+      const mockProfiles = await loadMockProfiles();
       const p = mockProfiles.find((x) => x.workspace_id) ?? mockProfiles[0];
       return p?.workspace_id ?? null;
     }
@@ -250,6 +289,7 @@ export const useAuthStore = create((set, get) => ({
     if (ENV.USE_MOCK) {
       // Simple mock auth: role by email hint
       const isAdmin = String(email).toLowerCase().includes('admin');
+      const mockProfiles = await loadMockProfiles();
       const profile =
         mockProfiles.find((p) => p.email.toLowerCase() === String(email).toLowerCase()) ??
         (isAdmin ? mockProfiles.find((p) => p.role === 'admin') : mockProfiles.find((p) => p.role === 'user'));
@@ -360,31 +400,36 @@ export const useAuthStore = create((set, get) => ({
       set({ workspaces: ws, activeWorkspaceId: p?.workspace_id ?? null });
       return ws;
     }
-    try {
-      const { data: user } = await supabase.auth.getUser();
-      const userId = user?.user?.id;
-      if (!userId) return [];
-      // Fetch workspaces user owns or is a member of
-      const { data: ownedWs } = await supabase.from('workspaces').select('id, name, slug').eq('owner_id', userId);
-      const { data: memberRows } = await supabase
-        .from('workspace_members')
-        .select('workspace_id')
-        .eq('user_id', userId);
-      const memberWsIds = (memberRows || []).map((r) => r.workspace_id).filter(Boolean);
-      let memberWs = [];
-      if (memberWsIds.length > 0) {
-        const { data } = await supabase.from('workspaces').select('id, name, slug').in('id', memberWsIds);
-        memberWs = data || [];
+    // The switcher and anything else asking at the same moment share one read.
+    if (_workspacesInFlight) return _workspacesInFlight;
+    _workspacesInFlight = (async () => {
+      try {
+        const userId = await currentUserId(get().session);
+        if (!userId) return [];
+        // Owned and member workspaces are independent reads: run them together.
+        const [{ data: ownedWs }, { data: memberRows }] = await Promise.all([
+          supabase.from('workspaces').select('id, name, slug').eq('owner_id', userId),
+          supabase.from('workspace_members').select('workspace_id').eq('user_id', userId),
+        ]);
+        const memberWsIds = (memberRows || []).map((r) => r.workspace_id).filter(Boolean);
+        let memberWs = [];
+        if (memberWsIds.length > 0) {
+          const { data } = await supabase.from('workspaces').select('id, name, slug').in('id', memberWsIds);
+          memberWs = data || [];
+        }
+        const map = new Map();
+        for (const w of [...(ownedWs || []), ...memberWs]) map.set(w.id, w);
+        const all = [...map.values()];
+        set({ workspaces: all, activeWorkspaceId: get().profile?.workspace_id ?? null });
+        return all;
+      } catch (err) {
+        console.error('fetchWorkspaces failed:', err);
+        return [];
       }
-      const map = new Map();
-      for (const w of [...(ownedWs || []), ...memberWs]) map.set(w.id, w);
-      const all = [...map.values()];
-      set({ workspaces: all, activeWorkspaceId: get().profile?.workspace_id ?? null });
-      return all;
-    } catch (err) {
-      console.error('fetchWorkspaces failed:', err);
-      return [];
-    }
+    })().finally(() => {
+      _workspacesInFlight = null;
+    });
+    return _workspacesInFlight;
   },
 
   setActiveWorkspace: async (workspaceId) => {

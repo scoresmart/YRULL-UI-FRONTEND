@@ -12,14 +12,18 @@ import { supabase } from './lib/supabase';
 import { useAuthStore } from './store/authStore';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { checkEnvVars } from './lib/envCheck';
-import { registerServiceWorker } from './lib/push';
 import { useChatStore } from './store/chatStore';
+import { preloadRoute } from './lib/routeChunks';
 
 // Register the service worker so the app can receive push notifications
 // (and so iOS treats it as an installed PWA). Best-effort; never blocks boot.
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    registerServiceWorker();
+    // Loaded on demand: push.js pulls in the whole API client, which the
+    // startup bundle does not otherwise need.
+    import('./lib/push')
+      .then((m) => m.registerServiceWorker())
+      .catch((err) => console.warn('Service worker registration skipped:', err?.message ?? err));
   });
 
   // Tapping a notification asks the open app to jump to that exact chat.
@@ -73,6 +77,14 @@ if (isRealSupabaseClient()) {
         if (useAuthStore.getState().session) useAuthStore.setState({ status: 'authed' });
       });
   });
+}
+
+if (envResult.ok) {
+  // Start the session/profile load and the current page's code download now,
+  // side by side, rather than waiting for the first render to ask for them:
+  // the page chunk used to be requested only once the profile had arrived.
+  if (useAuthStore.getState().status === 'idle') void useAuthStore.getState().hydrate();
+  preloadRoute(window.location.pathname);
 }
 
 function EnvError({ missing }) {
