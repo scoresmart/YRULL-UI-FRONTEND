@@ -342,8 +342,8 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
 
   // A message going out through an auto-made template (closed window) moves
   // Waiting for approval -> Template approved -> Delivered on the backend.
-  // Those are row updates, so re-read this chat every 15 s while one is
-  // still on its way, so its footer moves without waiting for the slow poll.
+  // Realtime UPDATE events move its footer; as a backup for a dropped socket
+  // this chat's newest page is re-read every 30 s while one is on its way.
   const templateInFlight = useMemo(
     () =>
       (messagesQ.data ?? []).some(
@@ -360,7 +360,7 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
       if (document.visibilityState === 'visible') {
         queryClient.invalidateQueries({ queryKey: ['whatsapp_messages', selectedWaId] });
       }
-    }, 15_000);
+    }, 30_000);
     return () => clearInterval(id);
   }, [templateInFlight, selectedWaId, queryClient]);
 
