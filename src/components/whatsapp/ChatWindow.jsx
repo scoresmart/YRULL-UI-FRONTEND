@@ -1034,21 +1034,18 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
         <div className="shrink-0 bg-[#F0F2F5]">
           {!windowOpen ? (
             <div
-              className="flex items-start gap-2 border-b border-amber-100 bg-amber-50/70 px-4 py-2 text-[12px] leading-snug text-amber-800"
+              className="flex items-center gap-1.5 border-b border-amber-100 bg-amber-50/70 px-3 py-1 text-[11px] leading-4 text-amber-800"
               data-testid="window-closed-note"
+              title="The 24-hour window is closed. Your message is sent to Meta for approval as a template and delivered once approved, or straight away if they reply first."
             >
-              <Clock className="mt-[1px] h-3.5 w-3.5 shrink-0" />
-              <span className="min-w-0 flex-1">
-                24-hour window closed. Just type your message: it&apos;s sent to Meta for approval as a template and
-                delivered to {contact?.name || 'this contact'} as soon as it&apos;s approved (or straight away if they
-                reply first).
-              </span>
+              <Clock className="h-3 w-3 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">Window closed · sends after Meta approves</span>
               <button
                 type="button"
                 onClick={() => setShowTemplatePicker(true)}
                 className="shrink-0 font-medium text-[#008069] hover:underline"
               >
-                Use a saved template
+                Templates
               </button>
             </div>
           ) : null}
@@ -1121,13 +1118,7 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
                     setPendingFile(file);
                   }
                 }}
-                placeholder={
-                  recording
-                    ? `Recording… ${recordingSeconds}s`
-                    : windowOpen
-                      ? 'Type a message'
-                      : 'Type a message — it goes out once Meta approves it'
-                }
+                placeholder={recording ? `Recording… ${recordingSeconds}s` : 'Type a message'}
                 className="min-h-[42px] max-h-[140px] resize-none overflow-y-auto rounded-lg border-0 bg-white px-3 py-[10px] text-[15px] leading-5 placeholder:text-[#667781] focus:ring-0"
                 rows={1}
                 disabled={recording}
