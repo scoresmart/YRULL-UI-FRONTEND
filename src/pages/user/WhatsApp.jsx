@@ -296,6 +296,18 @@ export function WhatsAppPage() {
               );
             });
             if (exists) return oldData;
+            // Our own send: the saved row replaces its on-screen placeholder
+            // (temp_ id, same text) instead of showing next to it.
+            if (newMsg.direction === 'outbound') {
+              const tempIdx = oldData.findIndex(
+                (m) => String(m.id || '').startsWith('temp_') && m.body === newMsg.body,
+              );
+              if (tempIdx !== -1) {
+                const replaced = [...oldData];
+                replaced[tempIdx] = { ...newMsg };
+                return replaced;
+              }
+            }
             const updated = [...oldData, newMsg].sort(
               (a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0),
             );

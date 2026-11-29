@@ -218,22 +218,19 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
       const sent = await whatsappApi.sendMessage({ to: contact.wa_id, message: messageText, replyTo: quoting?.wa_message_id });
       if (sent?.status === 'template_pending') {
         // Window closed: the backend stored the message and is getting a
-        // template approved for it. Show its row (with the stage footer) now.
+        // template approved for it. Show its row (with the status line) now;
+        // if realtime already brought that row in, just drop the placeholder.
         const row = sent.message || {};
-        queryClient.setQueryData(['whatsapp_messages', selectedWaId], (oldData) =>
-          (oldData ?? []).map((m) =>
+        const realId = row.id || sent.message_row_id;
+        queryClient.setQueryData(['whatsapp_messages', selectedWaId], (oldData) => {
+          const list = oldData ?? [];
+          if (realId && list.some((m) => m.id === realId)) return list.filter((m) => m.id !== optimisticId);
+          return list.map((m) =>
             m.id === optimisticId
-              ? {
-                  ...m,
-                  ...row,
-                  id: row.id || sent.message_row_id || m.id,
-                  status: 'template_pending',
-                  template_state: 'pending',
-                }
+              ? { ...m, ...row, id: realId || m.id, status: 'template_pending', template_state: 'pending' }
               : m,
-          ),
-        );
-        toast.success('Sent for approval — it will be delivered once Meta approves it');
+          );
+        });
       } else if (sent?.message_id) {
         // Tag the placeholder with Meta's id so it gives way to the saved row.
         queryClient.setQueryData(['whatsapp_messages', selectedWaId], (oldData) =>
@@ -1032,23 +1029,6 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
         </div>
       ) : (
         <div className="shrink-0 bg-[#F0F2F5]">
-          {!windowOpen ? (
-            <div
-              className="flex items-center gap-1.5 border-b border-amber-100 bg-amber-50/70 px-3 py-1 text-[11px] leading-4 text-amber-800"
-              data-testid="window-closed-note"
-              title="The 24-hour window is closed. Your message is sent to Meta for approval as a template and delivered once approved, or straight away if they reply first."
-            >
-              <Clock className="h-3 w-3 shrink-0" />
-              <span className="min-w-0 flex-1 truncate">Window closed · sends after Meta approves</span>
-              <button
-                type="button"
-                onClick={() => setShowTemplatePicker(true)}
-                className="shrink-0 font-medium text-[#008069] hover:underline"
-              >
-                Templates
-              </button>
-            </div>
-          ) : null}
           {windowOpen && windowExpiresIn > 0 && windowExpiresIn < 60 * 60 * 1000 && (
             <div className="flex items-center gap-2 border-b border-amber-100 bg-amber-50/70 px-4 py-1.5 text-[11px] text-amber-700">
               <Clock className="h-3 w-3" />

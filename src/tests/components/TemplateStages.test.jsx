@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MessageBubble } from '../../components/whatsapp/MessageBubble';
 import { MessageActionsContext, templateStage } from '../../components/whatsapp/messageHelpers';
@@ -39,12 +40,15 @@ describe('templateStage', () => {
 });
 
 describe('TemplateStages footer', () => {
-  it('shows the three stages while waiting for approval', () => {
+  it('shows a compact pill while waiting, and explains on tap', async () => {
     renderBubble({ ...base, template_state: 'pending', status: 'template_pending' });
-    const footer = screen.getByTestId('template-stages');
-    expect(footer).toHaveTextContent('Waiting for approval');
-    expect(footer).toHaveTextContent('Template approved');
-    expect(footer).toHaveTextContent('Delivered');
+    const pill = screen.getByTestId('template-stages');
+    expect(pill).toHaveTextContent('Awaiting approval');
+    await userEvent.click(pill);
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('Sent as a WhatsApp template');
+    expect(dialog).toHaveTextContent('Template approved');
+    expect(dialog).toHaveTextContent('Delivered');
   });
   it('shows delivered once Meta reports it', () => {
     renderBubble({ ...base, template_state: 'approved', status: 'delivered', wa_message_id: 'wamid.9' });

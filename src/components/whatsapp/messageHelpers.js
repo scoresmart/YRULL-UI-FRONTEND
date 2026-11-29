@@ -125,5 +125,5 @@ export function templateStage(msg) {
     return { step: 2, tone: 'ok', label: status === 'read' ? 'Delivered · Read' : 'Delivered' };
   if (state === 'text') return { step: 1, tone: 'ok', label: 'They replied — sent as a normal message' };
   if (state === 'approved') return { step: 1, tone: 'ok', label: 'Template approved' };
-  return { step: 0, tone: 'wait', label: 'Waiting for approval' };
+  return { step: 0, tone: 'wait', label: 'Awaiting approval' };
 }
