@@ -53,7 +53,7 @@ export function subscribeToTable({ table, workspaceId, event = '*', callback }) 
  * Subscribe to multiple events on a single table using one channel.
  * Each entry in `listeners` has { event, callback }.
  */
-export function subscribeToTableMulti({ table, workspaceId, listeners = [] }) {
+export function subscribeToTableMulti({ table, workspaceId, listeners = [], onStatus }) {
   if (ENV.USE_MOCK || !workspaceId) return () => {};
   if (!supabase || typeof supabase.channel !== 'function') return () => {};
 
@@ -81,7 +81,14 @@ export function subscribeToTableMulti({ table, workspaceId, listeners = [] }) {
       );
     }
 
-    ch.subscribe();
+    ch.subscribe((status, err) => {
+      if (!onStatus) return;
+      try {
+        onStatus(status, err);
+      } catch (cbErr) {
+        console.error(`Realtime status callback error [${table}]:`, cbErr);
+      }
+    });
 
     return () => {
       try {

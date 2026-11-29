@@ -6,6 +6,54 @@ import { connectWhatsApp } from '../lib/whatsappConnect';
 import { useAuthStore } from '../store/authStore';
 import toast from 'react-hot-toast';
 
+// The inbox used to sit behind a full-page spinner until /whatsapp/status came
+// back (a live Meta call on the server) on every visit. Keep the last answer
+// per workspace — in memory for this tab, and in localStorage for the next
+// load — show it straight away and revalidate in the background.
+const STATUS_FRESH_MS = 2 * 60 * 1000;
+const STATUS_STORE_PREFIX = 'wa_status_v1_';
+const _statusCache = new Map(); // workspaceId -> { status, at }
+
+function readCachedStatus(workspaceId) {
+  if (!workspaceId) return null;
+  const mem = _statusCache.get(workspaceId);
+  if (mem) return mem;
+  try {
+    const raw = localStorage.getItem(STATUS_STORE_PREFIX + workspaceId);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (parsed?.status?.connected) {
+      // From an earlier load: good enough to render, never fresh.
+      const entry = { status: parsed.status, at: 0 };
+      _statusCache.set(workspaceId, entry);
+      return entry;
+    }
+  } catch {
+    /* storage unavailable or corrupt; fetch as before */
+  }
+  return null;
+}
+
+function writeCachedStatus(workspaceId, status) {
+  if (!workspaceId) return;
+  // Only a plain "connected" answer is worth rendering from; the number
+  // picker and the disconnected states always come from the server.
+  if (status?.connected && !status.needs_number) {
+    _statusCache.set(workspaceId, { status, at: Date.now() });
+    try {
+      localStorage.setItem(STATUS_STORE_PREFIX + workspaceId, JSON.stringify({ status }));
+    } catch {
+      /* quota or private mode */
+    }
+  } else {
+    _statusCache.delete(workspaceId);
+    try {
+      localStorage.removeItem(STATUS_STORE_PREFIX + workspaceId);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 /**
  * Per-workspace WhatsApp integration hook.
  * Exposes connection status, connect/disconnect flows, and OAuth return handling.
@@ -15,8 +63,8 @@ export function useWhatsAppIntegration() {
   const authStatus = useAuthStore((s) => s.status); // idle | loading | authed | guest
   const workspaceId = profile?.workspace_id;
 
-  const [status, setStatus] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [status, setStatus] = useState(() => readCachedStatus(workspaceId)?.status ?? null);
+  const [loading, setLoading] = useState(() => !readCachedStatus(workspaceId));
   const [error, setError] = useState(null);
   const [disconnecting, setDisconnecting] = useState(false);
   const [chooseNumberState, setChooseNumberState] = useState(null);
@@ -31,6 +79,7 @@ export function useWhatsAppIntegration() {
     try {
       setError(null);
       const data = await whatsappIntegrationApi.getStatus();
+      writeCachedStatus(workspaceId, data);
       setStatus(data);
       // The account is linked but no number is chosen — a reconnect that found
       // several leaves the choice to us. Without this the page fell back to
@@ -42,27 +91,26 @@ export function useWhatsAppIntegration() {
       }
     } catch (err) {
       setError(err.message || 'Failed to load WhatsApp status');
+      _statusCache.delete(workspaceId);
       setStatus(null);
     } finally {
       setLoading(false);
     }
   }, [workspaceId]);
 
+  // Runs on mount and again whenever workspace_id changes (the auth store can
+  // hydrate after this hook mounts). A cached answer renders at once and is
+  // revalidated in the background unless it is only seconds old.
   useEffect(() => {
-    setLoading(true);
-    refresh();
-  }, [refresh]);
-
-  // Auth store can hydrate after this hook mounts — the first refresh() then
-  // bails out with no workspace_id and the backend 400s anything that needs it.
-  // Re-fetch once workspace_id transitions to a defined value.
-  const lastWorkspaceIdRef = useRef(workspaceId);
-  useEffect(() => {
-    if (workspaceId && lastWorkspaceIdRef.current !== workspaceId) {
-      lastWorkspaceIdRef.current = workspaceId;
+    const cached = readCachedStatus(workspaceId);
+    if (cached) {
+      setStatus(cached.status);
+      setLoading(false);
+      if (Date.now() - cached.at < STATUS_FRESH_MS) return;
+    } else {
       setLoading(true);
-      refresh();
     }
+    refresh();
   }, [workspaceId, refresh]);
 
   // Handle OAuth return via URL hash

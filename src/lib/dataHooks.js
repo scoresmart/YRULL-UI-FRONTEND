@@ -1,3 +1,4 @@
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { ENV } from './env';
@@ -5,6 +6,14 @@ import { supabase } from './supabase';
 import { mockDb } from './mockData';
 import { tagsApi, instagramApi, conversationsApi, studentApi } from './api';
 import { useAuthStore } from '../store/authStore';
+import {
+  compareMessages,
+  dedupeMessages,
+  isTempMessage,
+  mergeLatestPage,
+  prependOlderPage,
+  sortMessages,
+} from './inboxCache';
 
 async function fromSupabase(table, opts = {}) {
   const q = supabase.from(table).select(opts.select ?? '*');
@@ -48,6 +57,10 @@ export function useRules() {
 export function useContacts() {
   return useQuery({
     queryKey: ['whatsapp_contacts'],
+    // Realtime patches this list in place (see WhatsApp.jsx), so it rarely
+    // needs a refetch; remounting the inbox shows the cached list instantly.
+    staleTime: 60000,
+    gcTime: 30 * 60 * 1000,
     queryFn: async () => {
       if (ENV.USE_MOCK) return mockDb.contacts;
       // Route through workspace-scoped backend endpoint instead of hitting
@@ -162,70 +175,194 @@ export function useAudiences() {
 
 // Removed useConversations() - no conversations table exists
 
+// A chat opens on its newest page and loads older pages on scroll-up, so a
+// long history no longer costs a full read (and a full re-read every poll).
+export const MESSAGE_PAGE_SIZE = 50;
+const WINDOW_MS = 24 * 60 * 60 * 1000;
+// The 24h window is worked out from the newest inbound message; if the newest
+// page holds none but is itself younger than 24h, keep reading back (bounded)
+// so the composer never shows "window closed" for a chat that is open.
+const WINDOW_FILL_MAX_PAGES = 8;
+
+const messagesMetaKey = (waId) => ['whatsapp_messages_meta', waId];
+
+// Double-quoted so the timestamp's ':' and '+' are taken literally by PostgREST.
+const pgq = (v) => `"${String(v).replace(/"/g, '\\"')}"`;
+
+async function fetchMessagePage(waId, before) {
+  const wsId = useAuthStore.getState().profile?.workspace_id;
+  let q = supabase.from('whatsapp_messages').select('*').eq('wa_id', waId);
+  // RLS scopes it anyway; the explicit filter lets the planner use the
+  // (workspace_id, wa_id, created_at) index.
+  if (wsId) q = q.eq('workspace_id', wsId);
+  if (before?.created_at) {
+    q = before.id
+      ? q.or(
+          `created_at.lt.${pgq(before.created_at)},and(created_at.eq.${pgq(before.created_at)},id.lt.${pgq(before.id)})`,
+        )
+      : q.lt('created_at', before.created_at);
+  }
+  const { data, error } = await q
+    .order('created_at', { ascending: false })
+    .order('id', { ascending: false })
+    .limit(MESSAGE_PAGE_SIZE + 1);
+  if (error) {
+    console.error('Error fetching messages:', error);
+    throw error;
+  }
+  const rows = data ?? [];
+  const hasMore = rows.length > MESSAGE_PAGE_SIZE;
+  return { rows: rows.slice(0, MESSAGE_PAGE_SIZE).reverse(), hasMore };
+}
+
+const oldestSaved = (rows) => (rows ?? []).find((m) => !isTempMessage(m)) ?? null;
+
+function windowNeedsOlder(rows, hasOlder) {
+  if (!hasOlder) return false;
+  if ((rows ?? []).some((m) => m.direction === 'inbound')) return false;
+  const oldest = oldestSaved(rows);
+  const t = oldest?.created_at ? Date.parse(oldest.created_at) : 0;
+  return Boolean(t) && Date.now() - t < WINDOW_MS;
+}
+
 export function useMessages(waId) {
+  const qc = useQueryClient();
   return useQuery({
     queryKey: ['whatsapp_messages', waId],
     enabled: Boolean(waId),
-    // Real-time subscription (useRealtime) streams new messages into this exact
-    // cache key instantly, so this poll is only a slow safety net for a dropped
-    // socket. 120s (was 30s) cuts message-table reads ~4x and, critically, stops
-    // the ConversationList cache-listener from re-running a 500-row list fetch
-    // every 30s.
-    refetchInterval: 120000,
-    refetchIntervalInBackground: false, // Don't poll when tab is in background
-    staleTime: 60000,
-    gcTime: 300000, // Keep in cache for 5 minutes
-    queryFn: async () => {
-      if (!waId) return [];
-      if (ENV.USE_MOCK) return mockDb.messages.filter((m) => m.wa_id === waId);
+    // Realtime INSERT/UPDATE events stream into this cache key, and a socket
+    // that reconnects triggers a refetch, so this is only a slow safety net.
+    // A refetch reads just the newest page and merges it.
+    refetchInterval: 300000,
+    refetchIntervalInBackground: false,
+    staleTime: 30000,
+    gcTime: 600000, // reopening a chat within 10 min shows it instantly
+    queryFn: () => prefetchMessages(qc, waId),
+  });
+}
 
-      // Fetch ALL messages for this contact (both inbound and outbound, including automated)
-      // No direction filter - we want to see all messages sent/received/automated
-      // Also fetch messages that might have different direction values (automated, system, etc.)
-      const { data, error } = await supabase
+/**
+ * The newest page of a chat merged into whatever is cached, plus enough older
+ * pages to know the 24h window. Shared by useMessages and hover prefetch.
+ */
+export async function prefetchMessages(qc, waId) {
+  if (!waId) return [];
+  if (ENV.USE_MOCK) return mockDb.messages.filter((m) => m.wa_id === waId);
+
+  const page = await fetchMessagePage(waId);
+  const prev = qc.getQueryData(['whatsapp_messages', waId]);
+  const prevMeta = qc.getQueryData(messagesMetaKey(waId));
+  const { rows: merged, keptOlder } = mergeLatestPage(prev, page.rows, page.hasMore);
+  let rows = merged;
+  let hasOlder = keptOlder ? (prevMeta?.hasOlder ?? true) : page.hasMore;
+
+  for (let i = 0; i < WINDOW_FILL_MAX_PAGES && windowNeedsOlder(rows, hasOlder); i += 1) {
+    const older = await fetchMessagePage(waId, oldestSaved(rows));
+    rows = prependOlderPage(rows, older.rows);
+    hasOlder = older.hasMore;
+  }
+  // Realtime rows (or a new placeholder) that landed while we were reading.
+  const latest = qc.getQueryData(['whatsapp_messages', waId]);
+  if (latest && latest !== prev && rows.length) {
+    const have = new Set(rows.map((m) => m.id));
+    const newest = rows[rows.length - 1];
+    const extra = latest.filter(
+      (m) => !have.has(m.id) && (isTempMessage(m) || compareMessages(m, newest) > 0),
+    );
+    if (extra.length) rows = dedupeMessages(sortMessages([...rows, ...extra]));
+  }
+  qc.setQueryData(messagesMetaKey(waId), { hasOlder });
+  return rows;
+}
+
+/**
+ * Older-history paging for a chat whose newest page useMessages loaded.
+ * loadOlder() prepends one page; loadAll() keeps going (bounded) — used by
+ * in-chat search and jump-to-quoted so they still see the whole thread.
+ */
+export function useOlderMessages(waId) {
+  const qc = useQueryClient();
+  const metaQ = useQuery({
+    queryKey: messagesMetaKey(waId),
+    queryFn: () => qc.getQueryData(messagesMetaKey(waId)) ?? { hasOlder: false },
+    enabled: false,
+    staleTime: Infinity,
+  });
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const inFlight = useRef(null);
+
+  const loadOlder = useCallback(async () => {
+    if (!waId || ENV.USE_MOCK) return false;
+    if (inFlight.current) return inFlight.current;
+    const run = (async () => {
+      const meta = qc.getQueryData(messagesMetaKey(waId));
+      const rows = qc.getQueryData(['whatsapp_messages', waId]);
+      if (!meta?.hasOlder || !rows) return false;
+      setLoadingOlder(true);
+      try {
+        const older = await fetchMessagePage(waId, oldestSaved(rows));
+        qc.setQueryData(['whatsapp_messages', waId], (cur) => prependOlderPage(cur ?? [], older.rows));
+        qc.setQueryData(messagesMetaKey(waId), { hasOlder: older.hasMore });
+        return older.hasMore;
+      } catch (err) {
+        toast.error(err?.message || 'Could not load older messages');
+        return false;
+      } finally {
+        setLoadingOlder(false);
+        inFlight.current = null;
+      }
+    })();
+    inFlight.current = run;
+    return run;
+  }, [qc, waId]);
+
+  // until(rows) -> true stops early (e.g. the message we want is loaded).
+  const loadAll = useCallback(
+    async (until, maxPages = 40) => {
+      for (let i = 0; i < maxPages; i += 1) {
+        const rows = qc.getQueryData(['whatsapp_messages', waId]);
+        if (until?.(rows ?? [])) return true;
+        const more = await loadOlder();
+        if (!more) return Boolean(until?.(qc.getQueryData(['whatsapp_messages', waId]) ?? []));
+      }
+      return false;
+    },
+    [qc, waId, loadOlder],
+  );
+
+  const hasOlder = Boolean(metaQ.data?.hasOlder);
+  return useMemo(() => ({ hasOlder, loadingOlder, loadOlder, loadAll }), [hasOlder, loadingOlder, loadOlder, loadAll]);
+}
+
+/**
+ * Messages quoted by the loaded page but sitting further back in history, so
+ * a reply's quote still shows its text without loading the whole thread.
+ */
+export function useQuotedMessages(waId, messages) {
+  const missing = useMemo(() => {
+    const have = new Set();
+    for (const m of messages ?? []) if (m.wa_message_id) have.add(m.wa_message_id);
+    const want = new Set();
+    for (const m of messages ?? []) if (m.reply_to && !have.has(m.reply_to)) want.add(m.reply_to);
+    return [...want].sort();
+  }, [messages]);
+  return useQuery({
+    queryKey: ['whatsapp_quoted', waId, missing.join(',')],
+    enabled: Boolean(waId) && missing.length > 0 && !ENV.USE_MOCK,
+    staleTime: Infinity,
+    gcTime: 600000,
+    placeholderData: (prev) => prev,
+    queryFn: async () => {
+      const wsId = useAuthStore.getState().profile?.workspace_id;
+      let q = supabase
         .from('whatsapp_messages')
         .select('*')
         .eq('wa_id', waId)
-        .order('created_at', { ascending: true });
-      if (error) {
-        console.error('Error fetching messages:', error);
-        throw error;
-      }
-
-      // Ultra-aggressive deduplication: handle backend sending duplicates
-      if (!data) return [];
-
-      // Use a Map to track all possible duplicate keys
-      const seen = new Map();
-      const result = [];
-
-      data.forEach((msg) => {
-        // Include ALL messages - don't filter out automated messages or messages without body
-        // Some automated messages might not have a body initially, or might have different structure
-
-        // Create multiple keys to catch duplicates even if IDs differ
-        const idKey = msg.id ? `id:${msg.id}` : null;
-        // Use empty string for body if null/undefined to ensure messages without body are still included
-        const bodyContent = (msg.body || '').trim() || '[no body]';
-        const contentKey = `content:${bodyContent}_${msg.created_at}_${msg.direction}_${msg.wa_id}`;
-        const timestampKey = `time:${msg.created_at}_${bodyContent}_${msg.direction}_${msg.wa_id}`;
-
-        // Check if we've seen this message by any key
-        let isDuplicate = false;
-        if (idKey && seen.has(idKey)) isDuplicate = true;
-        if (!isDuplicate && seen.has(contentKey)) isDuplicate = true;
-        if (!isDuplicate && seen.has(timestampKey)) isDuplicate = true;
-
-        if (!isDuplicate) {
-          // Mark all keys as seen
-          if (idKey) seen.set(idKey, msg);
-          seen.set(contentKey, msg);
-          seen.set(timestampKey, msg);
-          result.push(msg);
-        }
-      });
-
-      return result;
+        .in('wa_message_id', missing.slice(0, 100));
+      if (wsId) q = q.eq('workspace_id', wsId);
+      const { data, error } = await q;
+      if (error) throw error;
+      return data ?? [];
     },
   });
 }

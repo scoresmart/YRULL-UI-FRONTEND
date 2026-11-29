@@ -25,6 +25,9 @@ import { useChatStore } from '../../store/chatStore';
 import { useContacts, useTags, useContactTags } from '../../lib/dataHooks';
 import { supabase } from '../../lib/supabase';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
+import { conversationsApi } from '../../lib/api';
+import { tagIdsByContact } from '../../lib/inboxCache';
+import { prefetchMessages } from '../../lib/dataHooks';
 import { useQueryClient } from '@tanstack/react-query';
 
 // The list needs each chat's last message and how many inbound messages arrived
@@ -43,11 +46,21 @@ async function fetchRecentMessages() {
   return data ?? [];
 }
 
-// The list's own query covers only the most recent messages, so a chat older
-// than that window falls back to the preview the conversations endpoint sends
-// with each contact, and one with no messages at all to when it was last seen.
+// Newer backends send each row's last message (with status) and unread count,
+// and realtime keeps both current in the cache; the 500-row recent-messages
+// read is then skipped entirely. Older backends don't send unread_count, so
+// the list falls back to that read for unread badges.
+const serverHasUnread = (contacts) => Boolean(contacts?.length) && 'unread_count' in contacts[0];
+
+// Whichever is newer: the recent-messages read (fallback mode) or the preview
+// on the row itself (from the server, then kept live by realtime patches). A
+// chat with no messages at all falls back to when it was last seen.
 function lastMessageOf(contact, lastMessages) {
-  return lastMessages[contact.wa_id] ?? contact.last_message ?? null;
+  const a = lastMessages[contact.wa_id];
+  const b = contact.last_message;
+  if (!a) return b ?? null;
+  if (!b) return a;
+  return Date.parse(b.created_at || 0) > Date.parse(a.created_at || 0) ? b : a;
 }
 
 function activityTime(contact, lastMessages) {
@@ -152,36 +165,37 @@ function listTime(iso) {
 }
 
 
+const NO_TAGS = [];
+// Off-screen rows skip layout and paint (the list can hold 1000 chats); the
+// remembered size keeps the scrollbar steady once a row has been seen.
+const ROW_STYLE = { contentVisibility: 'auto', containIntrinsicSize: 'auto 73px' };
+
 const ConversationRow = memo(function ConversationRow({
   contact,
   lastMessage,
   unreadCount,
   selected,
   onSelect,
-  tags,
-  contactTags,
+  appliedTags = NO_TAGS,
   isFavourite,
   onToggleFavourite,
+  onHover,
 }) {
   const name = contact?.name || formatPhone(contact?.wa_id) || 'Unknown';
   const avatarCls = pastelClassFromString(contact?.wa_id ?? contact?.id);
-
-  const appliedTags = useMemo(() => {
-    if (!tags || !contactTags || !contact) return [];
-    const ids = new Set(contactTags.filter((ct) => contact.id && ct.contact_id === contact.id).map((ct) => ct.tag_id));
-    return tags.filter((tag) => ids.has(tag.id));
-  }, [tags, contactTags, contact]);
 
   const time = listTime(lastMessage?.created_at || contact?.last_seen);
 
   return (
     <button
       type="button"
+      style={ROW_STYLE}
       className={cn(
         'group flex w-full items-center gap-3 pl-3 text-left transition-colors',
         selected ? 'bg-[#F0F2F5]' : 'hover:bg-[#F5F6F6]',
       )}
       onClick={() => onSelect(contact.wa_id)}
+      onMouseEnter={onHover ? () => onHover(contact.wa_id) : undefined}
     >
       <div
         className={cn(
@@ -273,93 +287,110 @@ export function ConversationList({ className }) {
   const contactsQ = useContacts();
   const tagsQ = useTags();
   const contactTagsQ = useContactTags();
-  const [unreadCounts, setUnreadCounts] = useState({});
+  const contacts = contactsQ.data;
+  const serverUnread = serverHasUnread(contacts);
+  const hasContacts = Boolean(contacts?.length);
+  const [fallbackUnread, setFallbackUnread] = useState({});
   const [lastMessages, setLastMessages] = useState({});
-  const [isLoadingMessages, setIsLoadingMessages] = useState(true);
-  const hasLoadedOnceRef = useRef(false);
-  const refreshUnreadCountsRef = useRef(null);
+  // Fallback mode: chats opened here since the recent-messages read last ran,
+  // so their badge clears straight away.
+  const [readOverrides, setReadOverrides] = useState({});
 
-  // Previews and unread counts for every chat, in one request.
+  // Fallback (older backend only): previews and unread counts for every chat
+  // from one page of recent messages. It no longer runs on every list change —
+  // only on load, when the tab comes back, every 2 minutes, and a few seconds
+  // after a burst of activity.
   const inFlightRef = useRef(false);
   const refreshUnreadCounts = useCallback(async () => {
-    if (!contactsQ.data?.length) {
-      setIsLoadingMessages(false);
-      return;
-    }
-    if (inFlightRef.current) return;
+    if (inFlightRef.current || document.hidden) return;
     inFlightRef.current = true;
-
-    // Only show the loading spinner on the very first load; subsequent background
-    // refreshes (poll, real-time events) should update silently.
-    if (!hasLoadedOnceRef.current) {
-      setIsLoadingMessages(true);
-    }
     try {
       const { lastMessages: messages, unreadCounts: counts } = summarise(await fetchRecentMessages());
-      setUnreadCounts(counts);
+      setFallbackUnread(counts);
       setLastMessages(messages);
-      hasLoadedOnceRef.current = true;
+      setReadOverrides({});
     } catch (err) {
       console.error('Failed to load conversation previews:', err);
     } finally {
       inFlightRef.current = false;
-      setIsLoadingMessages(false);
     }
-  }, [contactsQ.data]);
-
-  // Kept in a ref so the query-cache listener below always calls the latest one.
-  useEffect(() => {
-    refreshUnreadCountsRef.current = refreshUnreadCounts;
-  }, [refreshUnreadCounts]);
+  }, []);
 
   useEffect(() => {
-    if (contactsQ.data?.length) {
-      refreshUnreadCounts();
-    } else {
-      setIsLoadingMessages(false);
-    }
-
-    // Real-time handles instant updates, so this is only a safety net — and it
-    // stops entirely while the tab is in the background.
-    const interval = setInterval(() => {
-      if (contactsQ.data?.length && !document.hidden) {
-        refreshUnreadCounts();
-      }
-    }, 120000);
+    if (serverUnread || !hasContacts) return undefined;
+    refreshUnreadCounts();
+    const interval = setInterval(refreshUnreadCounts, 120000);
     const onVisible = () => {
-      if (!document.hidden && contactsQ.data?.length) refreshUnreadCounts();
+      if (!document.hidden) refreshUnreadCounts();
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [refreshUnreadCounts, contactsQ.data]);
+  }, [serverUnread, hasContacts, refreshUnreadCounts]);
 
-  // Listen for real-time query updates to refresh unread counts (debounced)
-  const pendingRefreshRef = useRef(null);
+  // Fallback: realtime patches the list in place, which bumps dataUpdatedAt.
+  // Re-read unread counts once per burst, trailing.
+  const firstUpdateRef = useRef(true);
   useEffect(() => {
-    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
-      // Only a real data change matters; 'observerResultsUpdated' fires for
-      // every mount and render of a chat, which kept the list re-querying.
-      if (
-        event?.type === 'updated' &&
-        event?.action?.type === 'success' &&
-        event?.query?.queryKey?.[0] === 'whatsapp_messages' &&
-        refreshUnreadCountsRef.current &&
-        !pendingRefreshRef.current
-      ) {
-        pendingRefreshRef.current = setTimeout(() => {
-          pendingRefreshRef.current = null;
-          if (!document.hidden) refreshUnreadCountsRef.current();
-        }, 5000);
+    if (serverUnread || !contactsQ.dataUpdatedAt) return undefined;
+    if (firstUpdateRef.current) {
+      firstUpdateRef.current = false;
+      return undefined;
+    }
+    const t = setTimeout(refreshUnreadCounts, 4000);
+    return () => clearTimeout(t);
+  }, [serverUnread, contactsQ.dataUpdatedAt, refreshUnreadCounts]);
+
+  // Server mode reads the (realtime-patched) count on each row; fallback mode
+  // uses the recent-messages read, minus chats opened since it ran.
+  const unreadCounts = useMemo(() => {
+    const out = {};
+    if (serverUnread) {
+      for (const c of contacts ?? []) {
+        const n = Number(c.unread_count) || 0;
+        if (n > 0) out[c.wa_id] = n;
       }
-    });
-    return () => {
-      unsubscribe();
-      if (pendingRefreshRef.current) clearTimeout(pendingRefreshRef.current);
-    };
-  }, [queryClient]);
+    } else {
+      for (const [waId, n] of Object.entries(fallbackUnread)) {
+        if (n > 0 && !readOverrides[waId]) out[waId] = n;
+      }
+    }
+    return out;
+  }, [serverUnread, contacts, fallbackUnread, readOverrides]);
+
+  // Tag chips per contact, computed once per tags/contact_tags change instead
+  // of filtering contact_tags inside every row. Arrays stay identical while
+  // the data is unchanged, so memoised rows don't re-render.
+  const tagsByContact = useMemo(() => {
+    const byId = new Map((tagsQ.data ?? []).map((t) => [t.id, t]));
+    const out = new Map();
+    for (const [contactId, ids] of tagIdsByContact(contactTagsQ.data)) {
+      const list = (tagsQ.data ?? []).filter((t) => ids.has(t.id) && byId.has(t.id));
+      if (list.length) out.set(contactId, list);
+    }
+    return out;
+  }, [tagsQ.data, contactTagsQ.data]);
+
+  // Warm a chat's newest page on hover so it opens instantly.
+  const prefetchTimerRef = useRef(null);
+  const onHover = useCallback(
+    (waId) => {
+      clearTimeout(prefetchTimerRef.current);
+      prefetchTimerRef.current = setTimeout(() => {
+        const state = queryClient.getQueryState(['whatsapp_messages', waId]);
+        if (state?.data && Date.now() - state.dataUpdatedAt < 30000) return;
+        queryClient.prefetchQuery({
+          queryKey: ['whatsapp_messages', waId],
+          queryFn: () => prefetchMessages(queryClient, waId),
+          staleTime: 30000,
+        });
+      }, 150);
+    },
+    [queryClient],
+  );
+  useEffect(() => () => clearTimeout(prefetchTimerRef.current), []);
 
   const items = useMemo(() => {
     let list = [...(contactsQ.data ?? [])];
@@ -390,12 +421,14 @@ export function ConversationList({ className }) {
       list = list.filter((c) => taggedContactIds.has(c.id));
     }
 
-    // Sort list from the toolbar controls.
+    // Sort list from the toolbar controls. Activity times are worked out once
+    // per row, not once per comparison.
+    const times = new Map(list.map((c) => [c, activityTime(c, lastMessages)]));
     list.sort((a, b) => {
       const aUnread = unreadCounts[a.wa_id] ?? 0;
       const bUnread = unreadCounts[b.wa_id] ?? 0;
-      const aTime = activityTime(a, lastMessages);
-      const bTime = activityTime(b, lastMessages);
+      const aTime = times.get(a);
+      const bTime = times.get(b);
 
       if (sort === 'unread') {
         if (aUnread !== bUnread) return bUnread - aUnread;
@@ -422,11 +455,38 @@ export function ConversationList({ className }) {
       setSelectedWaId(waId);
       // Mark as read when selected
       localStorage.setItem(`lastRead_${waId}`, new Date().toISOString());
-      // Update unread count
-      setUnreadCounts((prev) => ({ ...prev, [waId]: 0 }));
+      if (serverUnread) {
+        queryClient.setQueryData(['whatsapp_contacts'], (list) =>
+          Array.isArray(list)
+            ? list.map((c) => (c.wa_id === waId && c.unread_count ? { ...c, unread_count: 0 } : c))
+            : list,
+        );
+      } else {
+        setReadOverrides((prev) => (prev[waId] ? prev : { ...prev, [waId]: true }));
+      }
     },
-    [setSelectedWaId],
+    [setSelectedWaId, serverUnread, queryClient],
   );
+
+  // Server read state: tell the backend when the open chat has been seen —
+  // on open and whenever a new message lands in it. Fire-and-forget; an older
+  // backend without the route just leaves the local fallback in charge.
+  const selectedActivity = useMemo(() => {
+    const c = (contacts ?? []).find((x) => x.wa_id === selectedWaId);
+    return c ? c.last_message?.created_at || c.last_message_at || '' : null;
+  }, [contacts, selectedWaId]);
+  useEffect(() => {
+    if (!serverUnread || !selectedWaId || selectedActivity === null) return undefined;
+    const t = setTimeout(() => {
+      queryClient.setQueryData(['whatsapp_contacts'], (list) =>
+        Array.isArray(list)
+          ? list.map((c) => (c.wa_id === selectedWaId && c.unread_count ? { ...c, unread_count: 0 } : c))
+          : list,
+      );
+      conversationsApi.markRead(selectedWaId).catch(() => {});
+    }, 500);
+    return () => clearTimeout(t);
+  }, [serverUnread, selectedWaId, selectedActivity, queryClient]);
 
   // Don't auto-select - let user choose which conversation to open
 
@@ -506,7 +566,7 @@ export function ConversationList({ className }) {
       </div>
 
       <div className="flex-1 overflow-hidden">
-        {isLoadingMessages || contactsQ.isLoading ? (
+        {contactsQ.isLoading ? (
           <div className="flex h-full items-center justify-center">
             <div className="flex flex-col items-center gap-3">
               <Loader2 className="h-6 w-6 animate-spin text-gray-400" />
@@ -527,10 +587,10 @@ export function ConversationList({ className }) {
                 unreadCount={unreadCounts[contact.wa_id] ?? 0}
                 selected={contact.wa_id === selectedWaId}
                 onSelect={onSelect}
-                tags={tagsQ.data ?? []}
-                contactTags={contactTagsQ.data ?? []}
+                appliedTags={(contact.id && tagsByContact.get(contact.id)) || NO_TAGS}
                 isFavourite={favouriteWaIds.has(contact.wa_id)}
                 onToggleFavourite={toggleFavourite}
+                onHover={onHover}
               />
             ))}
           </div>

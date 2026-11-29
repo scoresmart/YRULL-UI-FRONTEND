@@ -23,7 +23,7 @@ import { Input } from '../ui/input';
 import { Skeleton } from '../ui/skeleton';
 import { useChatStore } from '../../store/chatStore';
 import { useCallStore } from '../../store/callStore';
-import { useContacts, useMessages, useTags, useContactTags } from '../../lib/dataHooks';
+import { useContacts, useMessages, useOlderMessages, useQuotedMessages, useTags, useContactTags } from '../../lib/dataHooks';
 import { whatsappApi, tagsApi, templatesApi } from '../../lib/api';
 import { MessageBubble, QuotedMessage } from './MessageBubble';
 import { tagDot } from '../../lib/tagColors';
@@ -91,6 +91,12 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
   const selectedWaId = useChatStore((s) => s.selectedWaId);
   const contactsQ = useContacts();
   const messagesQ = useMessages(selectedWaId);
+  const older = useOlderMessages(selectedWaId);
+  // Read through a ref where only a click needs it, so paging state changes
+  // don't hand every bubble a new actions context.
+  const olderRef = useRef(older);
+  olderRef.current = older;
+  const quotedQ = useQuotedMessages(selectedWaId, messagesQ.data);
   const queryClient = useQueryClient();
 
   const contact = useMemo(
@@ -459,9 +465,11 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
   /* ── Message menu: reply, react, forward, star, pin, delete, info ── */
   const byWaId = useMemo(() => {
     const map = new Map();
+    // Quoted messages further back than the loaded pages, fetched on their own.
+    for (const m of quotedQ.data ?? []) if (m.wa_message_id) map.set(m.wa_message_id, m);
     for (const m of messagesQ.data ?? []) if (m.wa_message_id) map.set(m.wa_message_id, m);
     return map;
-  }, [messagesQ.data]);
+  }, [messagesQ.data, quotedQ.data]);
 
   // Newest pin first, as WhatsApp shows them.
   const pinned = useMemo(
@@ -566,9 +574,16 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
           )
           .catch(() => {});
       },
-      onJump: (target) => {
+      onJump: async (target) => {
         const key = target?.id || target?.wa_message_id;
-        const el = key && listRef.current?.querySelector(`[data-msg-key="${CSS.escape(key)}"]`);
+        const find = () => key && listRef.current?.querySelector(`[data-msg-key="${CSS.escape(key)}"]`);
+        let el = find();
+        // Older than the loaded pages: page back until it is in the thread.
+        if (!el && key && olderRef.current.hasOlder) {
+          await olderRef.current.loadAll((rows) => rows.some((m) => m.id === key || m.wa_message_id === key));
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          el = find();
+        }
         if (!el) {
           toast('That message isn’t in this chat any more');
           return;
@@ -587,26 +602,41 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
   const atBottomRef = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
   const [unseenCount, setUnseenCount] = useState(0);
-  const seenRef = useRef({ waId: null, count: 0 });
+  const seenRef = useRef({ waId: null, count: 0, lastKey: null });
 
   const scrollToBottom = useCallback((smooth) => {
     const el = listRef.current;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
   }, []);
 
+  // Distance from the bottom, kept current so an older page prepended above
+  // can restore the reader's place (Safari has no native scroll anchoring).
+  const fromBottomRef = useRef(0);
+  const { hasOlder, loadingOlder, loadOlder } = older;
   const onListScroll = useCallback(() => {
     const el = listRef.current;
     if (!el) return;
+    fromBottomRef.current = el.scrollHeight - el.scrollTop;
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     atBottomRef.current = near;
     setAtBottom(near);
     if (near) setUnseenCount(0);
-  }, []);
+    // Close to the top: fetch the previous page before the reader gets there.
+    if (el.scrollTop < 400 && hasOlder && !loadingOlder) loadOlder();
+  }, [hasOlder, loadingOlder, loadOlder]);
 
   useLayoutEffect(() => {
     const count = deduplicatedMessages.length;
     const prev = seenRef.current.waId === selectedWaId ? seenRef.current.count : 0;
-    if (count > prev) {
+    const lastKey = count ? messageKey(deduplicatedMessages[count - 1], count - 1) : null;
+    const prevLastKey = seenRef.current.waId === selectedWaId ? seenRef.current.lastKey : null;
+    if (count > prev && prev > 0 && lastKey === prevLastKey) {
+      // Older messages were prepended; the newest is unchanged. Keep the
+      // reader where they were instead of treating it as new activity.
+      const el = listRef.current;
+      if (atBottomRef.current) scrollToBottom(false);
+      else if (el) el.scrollTop = el.scrollHeight - fromBottomRef.current;
+    } else if (count > prev) {
       const added = deduplicatedMessages.slice(prev);
       if (prev === 0 || atBottomRef.current || added.some((m) => m.direction !== 'inbound')) {
         atBottomRef.current = true;
@@ -615,7 +645,7 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
         setUnseenCount((c) => c + added.length);
       }
     }
-    seenRef.current = { waId: selectedWaId, count };
+    seenRef.current = { waId: selectedWaId, count, lastKey };
   }, [deduplicatedMessages, selectedWaId, scrollToBottom]);
 
   // Photos and voice notes finish loading after the first scroll and push the
@@ -640,6 +670,13 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
       .map((m, idx) => (searchableText(m).toLowerCase().includes(query) ? messageKey(m, idx) : null))
       .filter(Boolean);
   }, [deduplicatedMessages, query]);
+
+  // Search used to see the whole history; with paging, read back the rest of
+  // the thread once a query is typed.
+  const loadAllOlder = older.loadAll;
+  useEffect(() => {
+    if (query && hasOlder) loadAllOlder();
+  }, [query, hasOlder, loadAllOlder]);
 
   // Start from the most recent match, as WhatsApp does.
   useEffect(() => {
@@ -914,6 +951,18 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
         ) : (
           <>
             <MessageActionsContext.Provider value={messageActions}>
+            {hasOlder ? (
+              <div className="flex justify-center pb-2">
+                <button
+                  type="button"
+                  onClick={() => loadOlder()}
+                  disabled={loadingOlder}
+                  className="rounded-lg bg-white/90 px-3 py-1 text-[12.5px] font-medium text-gray-600 shadow-[0_1px_0.5px_rgba(11,20,26,0.13)] hover:bg-white disabled:opacity-70"
+                >
+                  {loadingOlder ? 'Loading older messages…' : 'Load older messages'}
+                </button>
+              </div>
+            ) : null}
             <div ref={contentRef} className="pb-1">
               {/* Each day is its own section so its sticky date pill scrolls away with it
                   instead of piling up under the next day's pill. */}
