@@ -471,6 +471,12 @@ export const useAuthStore = create((set, get) => ({
     const { useChatStore } = await import('./chatStore');
     useChatStore.getState().reset();
     try {
+      const { clearDeviceInboxCache } = await import('../lib/dataHooks');
+      clearDeviceInboxCache();
+    } catch {
+      /* ignore */
+    }
+    try {
       const { queryClient } = await import('../lib/queryClient');
       queryClient.clear();
     } catch {

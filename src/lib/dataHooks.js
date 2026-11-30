@@ -52,20 +52,74 @@ export function useRules() {
   });
 }
 
+// The chat list as last seen on this device, per workspace. Like WhatsApp,
+// the inbox shows it straight away on open and refreshes it in the
+// background, instead of a spinner until the server answers. Cleared on
+// sign-out (clearDeviceInboxCache).
+const CONTACTS_STORE_PREFIX = 'wa_contacts_v1_';
+const CONTACTS_STORE_MAX = 400;
+
+function readStoredContacts(workspaceId) {
+  if (!workspaceId) return undefined;
+  try {
+    const raw = localStorage.getItem(CONTACTS_STORE_PREFIX + workspaceId);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return Array.isArray(parsed?.contacts) && parsed.contacts.length ? parsed.contacts : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeStoredContacts(workspaceId, contacts) {
+  if (!workspaceId || !Array.isArray(contacts)) return;
+  try {
+    let list = contacts.slice(0, CONTACTS_STORE_MAX);
+    let json = JSON.stringify({ contacts: list });
+    // Stay well inside the browser's storage quota.
+    while (json.length > 1_500_000 && list.length > 50) {
+      list = list.slice(0, Math.floor(list.length / 2));
+      json = JSON.stringify({ contacts: list });
+    }
+    localStorage.setItem(CONTACTS_STORE_PREFIX + workspaceId, json);
+  } catch {
+    /* quota or private mode: the inbox just loads from the server */
+  }
+}
+
+export function clearDeviceInboxCache() {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+      const key = localStorage.key(i);
+      if (key && (key.startsWith(CONTACTS_STORE_PREFIX) || key.startsWith('wa_status_v1_'))) {
+        localStorage.removeItem(key);
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
 export function useContacts() {
+  const workspaceId = useAuthStore((st) => st.profile?.workspace_id);
   return useQuery({
     queryKey: ['whatsapp_contacts'],
     // Realtime patches this list in place (see WhatsApp.jsx), so it rarely
     // needs a refetch; remounting the inbox shows the cached list instantly.
     staleTime: 60000,
     gcTime: 30 * 60 * 1000,
+    // The device's saved list renders at once; dated 0 so it is refreshed
+    // from the server immediately.
+    initialData: () => (ENV.USE_MOCK ? undefined : readStoredContacts(workspaceId)),
+    initialDataUpdatedAt: 0,
     queryFn: async () => {
       if (ENV.USE_MOCK) return mockDb.contacts;
       // Route through workspace-scoped backend endpoint instead of hitting
       // whatsapp_contacts directly with the anon key — backend enforces
       // workspace isolation via @require_workspace.
       const data = await conversationsApi.list();
-      return Array.isArray(data) ? data : (data?.data ?? []);
+      const list = Array.isArray(data) ? data : (data?.data ?? []);
+      writeStoredContacts(workspaceId, list);
+      return list;
     },
   });
 }
