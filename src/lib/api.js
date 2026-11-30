@@ -411,11 +411,12 @@ export const conversationsApi = {
   // One page of the chat list, newest first. Returns the rows plus the cursor
   // for the next page and syncAt (pass it to since() later). syncAt is null on
   // a backend without sync support; callers then fall back to list().
-  async page({ limit = 25, before, beforeWaId, q } = {}) {
+  async page({ limit = 25, before, beforeWaId, q, tag } = {}) {
     const qs = new URLSearchParams({ limit: String(limit), page: '1' });
     if (before) qs.set('before', before);
     if (beforeWaId) qs.set('before_wa_id', beforeWaId);
     if (q) qs.set('q', q);
+    if (tag) qs.set('tag', tag);
     const { body, headers } = await apiJSONWithHeaders('GET', `/whatsapp/conversations?${qs}`);
     return {
       items: Array.isArray(body) ? body : [],
@@ -436,6 +437,9 @@ export const conversationsApi = {
       syncAt: headers.get('X-Sync-At') || null,
     };
   },
+  // {tag_id: number of chats with that label}, for the category chips.
+  tagCounts: (ids) =>
+    apiJSON('GET', `/whatsapp/tag-counts?tags=${encodeURIComponent((ids || []).join(','))}`),
   // Server-side read state, so unread badges agree across devices. Older
   // backends don't have the route; callers treat a failure as harmless.
   markRead: (waId, readAt) =>

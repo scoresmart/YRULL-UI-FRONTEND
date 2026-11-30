@@ -10,6 +10,20 @@ const loadFavourites = () => {
   }
 };
 
+// Category chips (labels) shown after All / Unread / Favourites. null until
+// the user changes them: then the default set (DEFAULT_CATEGORY_NAMES).
+const CATEGORIES_KEY = 'chatCategoryTagIds';
+const loadCategories = () => {
+  try {
+    const raw = localStorage.getItem(CATEGORIES_KEY);
+    const ids = raw ? JSON.parse(raw) : null;
+    return Array.isArray(ids) ? ids : null;
+  } catch {
+    return null;
+  }
+};
+export const DEFAULT_CATEGORY_NAMES = ['enrolled', 'newlead', 'prospect', 'followup', 'cnp'];
+
 export const useChatStore = create((set) => ({
   selectedWaId: null,
   selectedIgUserId: null,
@@ -18,6 +32,7 @@ export const useChatStore = create((set) => ({
   search: '',
   tagFilter: null, // tag id to filter conversations by label
   favouriteWaIds: loadFavourites(), // starred chats, persisted to localStorage
+  categoryTagIds: loadCategories(), // label chips; null = the defaults
   // Bumped by the contact info panel's Search button; the chat window watches it.
   searchRequest: 0,
 
@@ -39,6 +54,14 @@ export const useChatStore = create((set) => ({
   setSort: (sort) => set({ sort }),
   setSearch: (search) => set({ search }),
   setTagFilter: (tagId) => set({ tagFilter: tagId }),
+  setCategoryTagIds: (ids) => {
+    try {
+      localStorage.setItem(CATEGORIES_KEY, JSON.stringify(ids));
+    } catch {
+      /* storage unavailable: kept for this session */
+    }
+    set({ categoryTagIds: ids });
+  },
   requestChatSearch: () => set((s) => ({ searchRequest: s.searchRequest + 1 })),
   reset: () =>
     set({ selectedWaId: null, selectedIgUserId: null, conversationFilter: 'all', sort: 'newest', search: '', tagFilter: null }),

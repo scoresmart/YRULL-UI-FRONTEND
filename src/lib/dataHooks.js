@@ -238,6 +238,27 @@ export function useLoadMoreContacts() {
   return { hasMore: Boolean(meta?.hasMore), loading, loadMore };
 }
 
+/** Chats carrying a label (category chip), from the server: not only loaded ones. */
+export function useTagContacts(tagId) {
+  return useQuery({
+    queryKey: ['whatsapp_contacts_tag', tagId],
+    enabled: Boolean(tagId) && !ENV.USE_MOCK,
+    staleTime: 30000,
+    queryFn: async () => (await conversationsApi.page({ limit: 200, tag: tagId })).items,
+  });
+}
+
+/** {tag_id: count} for the category chips. */
+export function useTagCounts(tagIds) {
+  const ids = [...(tagIds || [])].sort();
+  return useQuery({
+    queryKey: ['whatsapp_tag_counts', ids.join(',')],
+    enabled: ids.length > 0 && !ENV.USE_MOCK,
+    staleTime: 60000,
+    queryFn: () => conversationsApi.tagCounts(ids),
+  });
+}
+
 /** Server-side chat search, so chats not loaded on this device are found too. */
 export function useContactSearch(q) {
   const term = (q || '').trim();

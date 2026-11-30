@@ -13,6 +13,7 @@ import {
   MapPin,
   Mic,
   Phone,
+  Plus,
   Search,
   Sticker,
   Video,
@@ -21,8 +22,16 @@ import {
 import { cn, initialsFromName, pastelClassFromString, formatPhone } from '../../lib/utils';
 import { tagDot } from '../../lib/tagColors';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../ui/dropdown-menu';
-import { useChatStore } from '../../store/chatStore';
-import { useContacts, useTags, useContactTags, useLoadMoreContacts, useContactSearch } from '../../lib/dataHooks';
+import { useChatStore, DEFAULT_CATEGORY_NAMES } from '../../store/chatStore';
+import {
+  useContacts,
+  useTags,
+  useContactTags,
+  useLoadMoreContacts,
+  useContactSearch,
+  useTagContacts,
+  useTagCounts,
+} from '../../lib/dataHooks';
 import { supabase } from '../../lib/supabase';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { conversationsApi } from '../../lib/api';
@@ -296,6 +305,9 @@ export function ConversationList({ className }) {
   const filter = useChatStore((s) => s.conversationFilter);
   const sort = useChatStore((s) => s.sort);
   const tagFilter = useChatStore((s) => s.tagFilter);
+  const setTagFilter = useChatStore((s) => s.setTagFilter);
+  const categoryTagIds = useChatStore((s) => s.categoryTagIds);
+  const setCategoryTagIds = useChatStore((s) => s.setCategoryTagIds);
   const selectedWaId = useChatStore((s) => s.selectedWaId);
   const setSelectedWaId = useChatStore((s) => s.setSelectedWaId);
   const setFilter = useChatStore((s) => s.setFilter);
@@ -309,6 +321,27 @@ export function ConversationList({ className }) {
   const searchQ = useContactSearch(debouncedSearch);
   const tagsQ = useTags();
   const contactTagsQ = useContactTags();
+  const tagChatsQ = useTagContacts(tagFilter);
+
+  // Category chips: the labels chosen with "+", or by default Enrolled, New
+  // Lead, Prospect, Follow Up and CNP (matched by name).
+  const allTags = useMemo(() => (Array.isArray(tagsQ.data) ? tagsQ.data : []), [tagsQ.data]);
+  const categories = useMemo(() => {
+    const byId = new Map(allTags.map((t) => [t.id, t]));
+    if (categoryTagIds) return categoryTagIds.map((id) => byId.get(id)).filter(Boolean);
+    const norm = (n) => String(n || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    return DEFAULT_CATEGORY_NAMES.map((name) => allTags.find((t) => norm(t.name) === name)).filter(Boolean);
+  }, [allTags, categoryTagIds]);
+  const tagCountsQ = useTagCounts(categories.map((t) => t.id));
+  const toggleCategory = useCallback(
+    (id) => {
+      const current = categories.map((t) => t.id);
+      const next = current.includes(id) ? current.filter((x) => x !== id) : [...current, id];
+      setCategoryTagIds(next);
+      if (!next.includes(tagFilter)) setTagFilter(null);
+    },
+    [categories, setCategoryTagIds, tagFilter, setTagFilter],
+  );
   const contacts = contactsQ.data;
   const serverUnread = serverHasUnread(contacts);
   const hasContacts = Boolean(contacts?.length);
@@ -438,12 +471,17 @@ export function ConversationList({ className }) {
 
     // Filter by label/tag
     if (tagFilter) {
+      // The label's chats from the server too (not only the loaded ones).
+      const have = new Set(list.map((c) => c.wa_id));
+      for (const c of tagChatsQ.data ?? []) if (c?.wa_id && !have.has(c.wa_id)) list.push(c);
       const taggedContactIds = new Set(
         (contactTagsQ.data ?? [])
           .filter((ct) => ct.tag_id === tagFilter)
           .map((ct) => ct.contact_id),
       );
-      list = list.filter((c) => taggedContactIds.has(c.id));
+      list = list.filter(
+        (c) => taggedContactIds.has(c.id) || (Array.isArray(c.tags) && c.tags.includes(tagFilter)),
+      );
     }
 
     // Sort list from the toolbar controls. Activity times are worked out once
@@ -468,16 +506,16 @@ export function ConversationList({ className }) {
     });
 
     return list;
-  }, [contactsQ.data, searchQ.data, debouncedSearch, filter, unreadCounts, lastMessages, sort, tagFilter, contactTagsQ.data, favouriteWaIds]);
+  }, [contactsQ.data, searchQ.data, tagChatsQ.data, debouncedSearch, filter, unreadCounts, lastMessages, sort, tagFilter, contactTagsQ.data, favouriteWaIds]);
 
   // A tall screen the loaded chats don't fill can't be scrolled, so keep
   // loading pages until it is (or there are no more).
   const listRef = useRef(null);
   useEffect(() => {
     const el = listRef.current;
-    if (!el || debouncedSearch || !more.hasMore || more.loading) return;
+    if (!el || debouncedSearch || tagFilter || !more.hasMore || more.loading) return;
     if (el.scrollHeight - el.clientHeight < 600) more.loadMore();
-  }, [items.length, debouncedSearch, more]);
+  }, [items.length, debouncedSearch, tagFilter, more]);
 
   const totalUnreadChats = useMemo(
     () => Object.values(unreadCounts).filter((n) => n > 0).length,
@@ -547,29 +585,96 @@ export function ConversationList({ className }) {
           ) : null}
         </div>
         <div className="mt-2.5 flex items-center gap-2">
-          {[
-            { value: 'all', label: 'All' },
-            { value: 'unread', label: 'Unread' },
-            { value: 'favourites', label: 'Favourites' },
-          ].map((opt) => {
-            const active =
-              opt.value === 'all' ? filter !== 'unread' && filter !== 'favourites' : filter === opt.value;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => setFilter(opt.value)}
-                className={cn(
-                  'rounded-full px-3 py-1 text-[14px] transition-colors',
-                  active ? 'bg-[#E7FCE3] text-[#008069]' : 'bg-[#F0F2F5] text-[#54656F] hover:bg-[#E9EDEF]',
+          <div className="-mx-1 flex min-w-0 flex-1 items-center gap-2 overflow-x-auto px-1 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {[
+              { value: 'all', label: 'All' },
+              { value: 'unread', label: 'Unread' },
+              { value: 'favourites', label: 'Favourites' },
+            ].map((opt) => {
+              const active = tagFilter
+                ? false
+                : opt.value === 'all'
+                  ? filter !== 'unread' && filter !== 'favourites'
+                  : filter === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => {
+                    setTagFilter(null);
+                    setFilter(opt.value);
+                  }}
+                  className={cn(
+                    'shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-[14px] transition-colors',
+                    active ? 'bg-[#E7FCE3] text-[#008069]' : 'bg-[#F0F2F5] text-[#54656F] hover:bg-[#E9EDEF]',
+                  )}
+                >
+                  {opt.label}
+                  {opt.value === 'unread' && totalUnreadChats ? ` ${totalUnreadChats}` : ''}
+                </button>
+              );
+            })}
+            {categories.map((tag) => {
+              const active = tagFilter === tag.id;
+              const n = tagCountsQ.data?.[tag.id];
+              return (
+                <button
+                  key={tag.id}
+                  type="button"
+                  onClick={() => {
+                    setFilter('all');
+                    setTagFilter(active ? null : tag.id);
+                  }}
+                  className={cn(
+                    'shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-[14px] transition-colors',
+                    active ? 'bg-[#E7FCE3] text-[#008069]' : 'bg-[#F0F2F5] text-[#54656F] hover:bg-[#E9EDEF]',
+                  )}
+                  data-testid="category-chip"
+                >
+                  {tag.name}
+                  {n ? <span className="ml-1 opacity-70">{n}</span> : null}
+                </button>
+              );
+            })}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="Add or remove categories"
+                  title="Add or remove categories"
+                  className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#F0F2F5] text-[#54656F] hover:bg-[#E9EDEF]"
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="max-h-80 w-56 overflow-y-auto">
+                <div className="px-3 pb-1 pt-1 text-[10px] font-semibold uppercase tracking-wide text-gray-400">
+                  Categories
+                </div>
+                {allTags.length === 0 ? (
+                  <div className="px-3 py-2 text-[13px] text-gray-500">No labels yet. Create them in Labels.</div>
+                ) : (
+                  allTags.map((tag) => {
+                    const on = categories.some((t) => t.id === tag.id);
+                    return (
+                      <DropdownMenuItem
+                        key={tag.id}
+                        onSelect={(e) => {
+                          e.preventDefault();
+                          toggleCategory(tag.id);
+                        }}
+                      >
+                        <Check className={cn('mr-2 h-4 w-4', on ? 'opacity-100' : 'opacity-0')} />
+                        <span {...tagDot(tag.color, 'mr-2 h-2.5 w-2.5 rounded-full')} />
+                        <span className="truncate">{tag.name}</span>
+                      </DropdownMenuItem>
+                    );
+                  })
                 )}
-              >
-                {opt.label}
-                {opt.value === 'unread' && totalUnreadChats ? ` ${totalUnreadChats}` : ''}
-              </button>
-            );
-          })}
-          <div className="ml-auto">
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+          <div className="shrink-0">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button
@@ -602,11 +707,18 @@ export function ConversationList({ className }) {
       <div className="flex-1 overflow-hidden">
         {contactsQ.isLoading ? (
           <ConversationSkeleton />
-        ) : items.length === 0 && debouncedSearch && searchQ.isFetching ? (
+        ) : items.length === 0 &&
+          ((debouncedSearch && searchQ.isFetching) || (tagFilter && tagChatsQ.isFetching)) ? (
           <ConversationSkeleton rows={3} />
         ) : items.length === 0 ? (
           <div className="px-8 py-12 text-center text-[14px] text-[#667781]">
-            {search ? 'No chats match your search' : filter === 'unread' ? 'No unread chats' : 'No chats yet'}
+            {search
+              ? 'No chats match your search'
+              : tagFilter
+                ? 'No chats in this category'
+                : filter === 'unread'
+                  ? 'No unread chats'
+                  : 'No chats yet'}
           </div>
         ) : (
           <div
@@ -615,7 +727,7 @@ export function ConversationList({ className }) {
             onScroll={(e) => {
               // Near the bottom: the next page of older chats.
               const el = e.currentTarget;
-              if (!debouncedSearch && more.hasMore && el.scrollHeight - el.scrollTop - el.clientHeight < 600) {
+              if (!debouncedSearch && !tagFilter && more.hasMore && el.scrollHeight - el.scrollTop - el.clientHeight < 600) {
                 more.loadMore();
               }
             }}
@@ -634,7 +746,7 @@ export function ConversationList({ className }) {
                 onHover={onHover}
               />
             ))}
-            {!debouncedSearch && more.hasMore ? <ConversationSkeleton rows={3} /> : null}
+            {!debouncedSearch && !tagFilter && more.hasMore ? <ConversationSkeleton rows={3} /> : null}
           </div>
         )}
       </div>
