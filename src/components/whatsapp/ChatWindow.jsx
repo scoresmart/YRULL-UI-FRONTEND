@@ -794,6 +794,25 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
               {contact?.wa_id && contact?.name ? (
                 <div className="truncate text-[13px] leading-4 text-[#667781]">{formatPhone(contact.wa_id)}</div>
               ) : null}
+              {!messagesQ.isLoading ? (
+                <div
+                  className={cn(
+                    'mt-0.5 flex items-center gap-1 truncate text-[11px] font-medium leading-[14px]',
+                    windowOpen ? 'text-[#008069]' : 'text-amber-700',
+                  )}
+                  data-testid="window-status"
+                  title={
+                    windowOpen
+                      ? 'They messaged in the last 24 hours, so normal messages can be sent.'
+                      : 'No message from them in 24 hours. What you type is sent as a template once Meta approves it.'
+                  }
+                >
+                  <Clock className="h-3 w-3 shrink-0" />
+                  <span className="truncate">
+                    {windowOpen ? `Window open · ${formatRemaining(windowExpiresIn)}` : 'Window closed · templates only'}
+                  </span>
+                </div>
+              ) : null}
             </div>
           </button>
         </div>
