@@ -797,7 +797,7 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
               {!messagesQ.isLoading ? (
                 <div
                   className={cn(
-                    'mt-0.5 flex items-center gap-1 truncate text-[11px] font-medium leading-[14px]',
+                    'mt-0.5 flex items-center gap-1 whitespace-nowrap text-[11px] font-medium leading-[14px]',
                     windowOpen ? 'text-[#008069]' : 'text-amber-700',
                   )}
                   data-testid="window-status"
@@ -808,8 +808,8 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
                   }
                 >
                   <Clock className="h-3 w-3 shrink-0" />
-                  <span className="truncate">
-                    {windowOpen ? `Window open · ${formatRemaining(windowExpiresIn)}` : 'Window closed · templates only'}
+                  <span>
+                    {windowOpen ? `Open · ${formatRemaining(windowExpiresIn)}` : 'Window closed'}
                   </span>
                 </div>
               ) : null}
