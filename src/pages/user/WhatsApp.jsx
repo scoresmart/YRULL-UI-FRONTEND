@@ -8,6 +8,7 @@ import { WhatsAppConnectionCard } from '../../components/whatsapp/WhatsAppConnec
 import { useRealtime } from '../../hooks/useRealtime';
 import { useWhatsAppIntegration } from '../../hooks/useWhatsAppIntegration';
 import { useIsMobile } from '../../hooks/useMediaQuery';
+import { useKeyboardViewport } from '../../hooks/useKeyboardViewport';
 import { ENV } from '../../lib/env';
 import toast from 'react-hot-toast';
 import { useChatStore } from '../../store/chatStore';
@@ -227,6 +228,7 @@ export function WhatsAppPage() {
   const setSelectedWaId = useChatStore((s) => s.setSelectedWaId);
   const wa = useWhatsAppIntegration();
   const isMobile = useIsMobile();
+  const keyboard = useKeyboardViewport(isMobile);
   // Open by default on desktop; closed on mobile (it opens as a full-screen
   // drawer there, so it must not cover the thread on load).
   const [showContactInfo, setShowContactInfo] = useState(() => !isMobile);
@@ -504,7 +506,15 @@ export function WhatsAppPage() {
           (isMobile ? (
             // Full-screen chat over the app bar on mobile (native-WhatsApp feel):
             // no double header; the chat header's back button returns to the list.
-            <div className="fixed inset-0 z-40 bg-white pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+            // While the keyboard is up it is sized to the visible area above it
+            // (iOS otherwise leaves a gap), and the home-bar inset is dropped.
+            <div
+              className={cn(
+                'fixed inset-x-0 z-40 bg-[#F0F2F5] pt-[env(safe-area-inset-top)]',
+                keyboard.open ? 'pb-0' : 'inset-y-0 pb-[env(safe-area-inset-bottom)]',
+              )}
+              style={keyboard.open ? { top: keyboard.top, height: keyboard.height } : undefined}
+            >
               <ChatWindow
                 connected={wa.connected}
                 onBack={() => setSelectedWaId(null)}

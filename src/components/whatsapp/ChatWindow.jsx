@@ -1167,7 +1167,7 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
                   }
                 }}
                 placeholder={recording ? `Recording… ${recordingSeconds}s` : 'Type a message'}
-                className="min-h-[42px] max-h-[140px] resize-none overflow-y-auto rounded-lg border-0 bg-white px-3 py-[10px] text-[15px] leading-5 placeholder:text-[#667781] focus:ring-0"
+                className="min-h-[42px] max-h-[140px] resize-none overflow-y-auto rounded-lg border-0 bg-white px-3 py-[10px] text-[16px] leading-5 placeholder:text-[#667781] focus:ring-0"
                 rows={1}
                 disabled={recording}
               />
