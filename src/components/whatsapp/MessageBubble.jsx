@@ -1,6 +1,7 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import {
+  ArrowLeft,
   Bot,
   Check,
   CheckCheck,
@@ -343,29 +344,111 @@ function VoiceNote({ src, loading, outbound, expired }) {
   );
 }
 
+// Full-screen photo, like WhatsApp's: a back arrow, close and save clear of
+// the iPhone notch; tap outside the photo or swipe it down to close; the
+// phone's Back gesture closes it instead of leaving the chat. On a phone,
+// Save uses the share sheet: a download link opened the photo in place of
+// the home-screen app with no way back.
+async function savePhoto(src) {
+  try {
+    const blob = await (await fetch(src)).blob();
+    const file = new File([blob], `photo.${(blob.type.split('/')[1] || 'jpg').split(';')[0]}`, { type: blob.type });
+    if (navigator.canShare?.({ files: [file] })) {
+      await navigator.share({ files: [file] });
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = file.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } catch (e) {
+    if (e?.name !== 'AbortError') toast.error('Could not save the photo');
+  }
+}
+
 function ImageLightbox({ src, open, onOpenChange }) {
+  const [dragY, setDragY] = useState(0);
+  const startY = useRef(null);
+  const closeRef = useRef(onOpenChange);
+  useEffect(() => {
+    closeRef.current = onOpenChange;
+  }, [onOpenChange]);
+
+  // Back gesture / button closes the photo first.
+  useEffect(() => {
+    if (!open) return undefined;
+    window.history.pushState({ waPhoto: true }, '');
+    let poppedByBack = false;
+    const onPop = () => {
+      poppedByBack = true;
+      setDragY(0);
+      closeRef.current(false);
+    };
+    window.addEventListener('popstate', onPop);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      // Closed with a button: drop the entry we pushed.
+      if (!poppedByBack && window.history.state?.waPhoto) window.history.back();
+    };
+  }, [open]);
+
+  const close = () => {
+    setDragY(0);
+    onOpenChange(false);
+  };
+  const btn = 'flex h-10 w-10 items-center justify-center rounded-full bg-black/40 text-white hover:bg-black/60';
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-[90] bg-black/85" />
-        <DialogPrimitive.Content className="fixed inset-0 z-[100] flex items-center justify-center p-4 outline-none sm:p-10">
+        <DialogPrimitive.Overlay
+          className="fixed inset-0 z-[90] bg-black/90"
+          style={{ opacity: dragY ? Math.max(0.3, 1 - dragY / 400) : undefined }}
+        />
+        <DialogPrimitive.Content
+          className="fixed inset-0 z-[100] flex items-center justify-center px-2 outline-none sm:p-10"
+          style={{ paddingTop: 'calc(env(safe-area-inset-top) + 64px)', paddingBottom: 'calc(env(safe-area-inset-bottom) + 16px)' }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) close();
+          }}
+          onTouchStart={(e) => {
+            startY.current = e.touches[0].clientY;
+          }}
+          onTouchMove={(e) => {
+            if (startY.current == null) return;
+            setDragY(Math.max(0, e.touches[0].clientY - startY.current));
+          }}
+          onTouchEnd={() => {
+            if (dragY > 120) close();
+            else setDragY(0);
+            startY.current = null;
+          }}
+        >
           <DialogPrimitive.Title className="sr-only">Photo</DialogPrimitive.Title>
-          <img src={src} alt="" className="max-h-full max-w-full rounded-md object-contain shadow-2xl" />
-          <div className="absolute right-4 top-4 flex gap-2">
-            <a
-              href={src}
-              download
-              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
-              aria-label="Download photo"
-            >
-              <Download className="h-5 w-5" />
-            </a>
-            <DialogPrimitive.Close
-              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
-              aria-label="Close"
-            >
-              <X className="h-5 w-5" />
-            </DialogPrimitive.Close>
+          <img
+            src={src}
+            alt=""
+            className="max-h-full max-w-full rounded-md object-contain shadow-2xl transition-transform duration-75"
+            style={{ transform: dragY ? `translateY(${dragY}px)` : undefined }}
+          />
+          <div
+            className="absolute inset-x-0 top-0 flex items-center justify-between px-3"
+            style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
+          >
+            <button type="button" onClick={close} className={btn} aria-label="Back to chat">
+              <ArrowLeft className="h-5 w-5" />
+            </button>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => savePhoto(src)} className={btn} aria-label="Save photo">
+                <Download className="h-5 w-5" />
+              </button>
+              <DialogPrimitive.Close className={btn} aria-label="Close">
+                <X className="h-5 w-5" />
+              </DialogPrimitive.Close>
+            </div>
           </div>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
