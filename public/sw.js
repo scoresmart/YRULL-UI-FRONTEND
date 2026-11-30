@@ -61,16 +61,21 @@ self.addEventListener('notificationclick', (event) => {
       const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       for (const win of wins) {
         // An app window is already open: focus it and route it to the chat
-        // in-app (no reload).
+        // in-app (no reload). If it can't be brought to the front (iOS may
+        // have frozen it), open the chat in a fresh window instead of
+        // leaving a blank screen.
+        let focused = false;
         try {
           await win.focus();
+          focused = true;
         } catch (e) {
-          /* ignore */
+          /* fall through to openWindow */
         }
+        if (!focused) break;
         try {
           win.postMessage({ type: 'yrull-open-chat', waId, url: target });
         } catch (e) {
-          /* ignore */
+          if (win.navigate) await win.navigate(target);
         }
         return;
       }

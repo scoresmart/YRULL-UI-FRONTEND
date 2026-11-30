@@ -35,10 +35,15 @@ describe('syncContacts', () => {
     conversationsApi.page.mockResolvedValue({
       items: [c('a', '2026-11-03T00:00:00Z')], hasMore: true, nextBefore: 'x', nextBeforeWaId: 'a', syncAt: 'T1',
     });
+    vi.useFakeTimers();
     const list = await syncContacts(qc, WS);
     expect(conversationsApi.page).toHaveBeenCalledWith({ limit: 25 });
     expect(list.map((x) => x.wa_id)).toEqual(['a']);
     expect(qc.getQueryData(['whatsapp_contacts_meta'])).toMatchObject({ syncAt: 'T1', hasMore: true });
+    // Saved once things are quiet, not during scrolling.
+    expect(localStorage.getItem('wa_contacts_v2_ws-1')).toBeNull();
+    vi.advanceTimersByTime(1600);
+    vi.useRealTimers();
     expect(JSON.parse(localStorage.getItem('wa_contacts_v2_ws-1')).contacts).toHaveLength(1);
   });
 
@@ -70,6 +75,17 @@ describe('syncContacts', () => {
     conversationsApi.list.mockResolvedValue([c('a', '2026-11-01T00:00:00Z'), c('b', '2026-11-02T00:00:00Z')]);
     const list = await syncContacts(qc, WS);
     expect(list).toHaveLength(2);
+  });
+
+  it('a save still pending at sign-out is dropped', async () => {
+    vi.useFakeTimers();
+    const qc = new QueryClient();
+    conversationsApi.page.mockResolvedValue({ items: [c('a', '2026-11-03T00:00:00Z')], hasMore: false, syncAt: 'T1' });
+    await syncContacts(qc, WS);
+    clearDeviceInboxCache();
+    vi.advanceTimersByTime(5000);
+    vi.useRealTimers();
+    expect(localStorage.getItem('wa_contacts_v2_ws-1')).toBeNull();
   });
 
   it('sign-out clears the chats kept on the device', async () => {

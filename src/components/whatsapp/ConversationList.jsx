@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useEffect, useState, useRef } from 'react';
+import { memo, useCallback, useMemo, useEffect, useLayoutEffect, useState, useRef } from 'react';
 import {
   ArrowDownUp,
   Star,
@@ -178,6 +178,10 @@ const NO_TAGS = [];
 // Off-screen rows skip layout and paint (the list can hold 1000 chats); the
 // remembered size keeps the scrollbar steady once a row has been seen.
 const ROW_STYLE = { contentVisibility: 'auto', containIntrinsicSize: 'auto 73px' };
+
+// Where the list was scrolled to. On a phone the list is unmounted while a
+// chat is open; going back must land on the same chat, not the top.
+let savedListScrollTop = 0;
 
 /** Grey placeholder rows while chats load, like WhatsApp's. */
 function ConversationSkeleton({ rows = 8 }) {
@@ -511,6 +515,15 @@ export function ConversationList({ className }) {
   // A tall screen the loaded chats don't fill can't be scrolled, so keep
   // loading pages until it is (or there are no more).
   const listRef = useRef(null);
+  // Back from a chat: put the list where it was, once the rows are there.
+  const restoredRef = useRef(false);
+  const hasRows = items.length > 0;
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (restoredRef.current || !el || !hasRows) return;
+    el.scrollTop = savedListScrollTop;
+    restoredRef.current = true;
+  }, [hasRows]);
   useEffect(() => {
     const el = listRef.current;
     if (!el || debouncedSearch || tagFilter || !more.hasMore || more.loading) return;
@@ -727,6 +740,7 @@ export function ConversationList({ className }) {
             onScroll={(e) => {
               // Near the bottom: the next page of older chats.
               const el = e.currentTarget;
+              if (restoredRef.current) savedListScrollTop = el.scrollTop;
               if (!debouncedSearch && !tagFilter && more.hasMore && el.scrollHeight - el.scrollTop - el.clientHeight < 600) {
                 more.loadMore();
               }

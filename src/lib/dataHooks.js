@@ -77,8 +77,25 @@ function readStoredContacts(workspaceId) {
   }
 }
 
+// Saving up to 400 chats is a large synchronous JSON write; doing it on every
+// page loaded while scrolling froze the list. Writes are coalesced and done
+// once things are quiet.
+const _pendingContactWrites = new Map(); // workspaceId -> { contacts, meta, timer }
+
 function writeStoredContacts(workspaceId, contacts, meta) {
   if (!workspaceId || !Array.isArray(contacts)) return;
+  const pending = _pendingContactWrites.get(workspaceId);
+  if (pending) clearTimeout(pending.timer);
+  const run = () => {
+    _pendingContactWrites.delete(workspaceId);
+    const idle = typeof window !== 'undefined' && window.requestIdleCallback;
+    if (idle) idle(() => writeStoredContactsNow(workspaceId, contacts, meta), { timeout: 3000 });
+    else writeStoredContactsNow(workspaceId, contacts, meta);
+  };
+  _pendingContactWrites.set(workspaceId, { timer: setTimeout(run, 1500) });
+}
+
+function writeStoredContactsNow(workspaceId, contacts, meta) {
   try {
     let list = contacts.slice(0, CONTACTS_STORE_MAX);
     let trimmed = list.length < contacts.length;
@@ -113,6 +130,9 @@ export function mergeContacts(list, updates) {
 }
 
 export function clearDeviceInboxCache() {
+  // A save still waiting must not bring the list back after sign-out.
+  for (const { timer } of _pendingContactWrites.values()) clearTimeout(timer);
+  _pendingContactWrites.clear();
   try {
     for (let i = localStorage.length - 1; i >= 0; i -= 1) {
       const key = localStorage.key(i);

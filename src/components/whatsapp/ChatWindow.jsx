@@ -23,7 +23,16 @@ import { Input } from '../ui/input';
 import { Skeleton } from '../ui/skeleton';
 import { useChatStore } from '../../store/chatStore';
 import { useCallStore } from '../../store/callStore';
-import { useContacts, useMessages, useOlderMessages, useQuotedMessages, useTags, useContactTags } from '../../lib/dataHooks';
+import {
+  useContacts,
+  useMessages,
+  useOlderMessages,
+  useQuotedMessages,
+  useTags,
+  useContactTags,
+  useContactSearch,
+  mergeContacts,
+} from '../../lib/dataHooks';
 import { whatsappApi, tagsApi, templatesApi } from '../../lib/api';
 import { MessageBubble, QuotedMessage } from './MessageBubble';
 import { tagDot } from '../../lib/tagColors';
@@ -99,10 +108,26 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
   const quotedQ = useQuotedMessages(selectedWaId, messagesQ.data);
   const queryClient = useQueryClient();
 
-  const contact = useMemo(
+  const listedContact = useMemo(
     () => (contactsQ.data ?? []).find((c) => c.wa_id === selectedWaId) ?? null,
     [contactsQ.data, selectedWaId],
   );
+  // A chat opened from a notification or a link may not be among the chats
+  // loaded on this device (they load 25 at a time): fetch that one contact
+  // and add it to the list, instead of a chat with no name and no sending.
+  const missingQ = useContactSearch(
+    !listedContact && selectedWaId && contactsQ.isFetched ? selectedWaId : '',
+  );
+  const fetchedContact = useMemo(
+    () => (missingQ.data ?? []).find((c) => c.wa_id === selectedWaId) ?? null,
+    [missingQ.data, selectedWaId],
+  );
+  useEffect(() => {
+    if (fetchedContact && !listedContact) {
+      queryClient.setQueryData(['whatsapp_contacts'], (list) => mergeContacts(list ?? [], [fetchedContact]));
+    }
+  }, [fetchedContact, listedContact, queryClient]);
+  const contact = listedContact || fetchedContact;
 
   const name = contact?.name || contact?.wa_id || 'Select a conversation';
   const avatarCls = pastelClassFromString(contact?.wa_id ?? contact?.id);

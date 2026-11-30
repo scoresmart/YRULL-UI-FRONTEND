@@ -17,6 +17,22 @@ import { preloadRoute } from './lib/routeChunks';
 
 // Register the service worker so the app can receive push notifications
 // (and so iOS treats it as an installed PWA). Best-effort; never blocks boot.
+// A deploy replaces the hashed /assets files. A page (or the home-screen app,
+// left open in the background) that still runs the old build then fails to
+// load a screen it hasn't loaded yet, and showed a blank page, e.g. after
+// tapping a notification. Reload once to pick up the new build instead.
+window.addEventListener('vite:preloadError', (event) => {
+  try {
+    const last = Number(sessionStorage.getItem('yrull_chunk_reload_at') || 0);
+    if (Date.now() - last < 30000) return; // already tried; let the error show
+    sessionStorage.setItem('yrull_chunk_reload_at', String(Date.now()));
+  } catch {
+    /* storage unavailable: still reload once */
+  }
+  event.preventDefault();
+  window.location.reload();
+});
+
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     // Loaded on demand: push.js pulls in the whole API client, which the
