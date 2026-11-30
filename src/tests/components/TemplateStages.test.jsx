@@ -50,9 +50,9 @@ describe('TemplateStages footer', () => {
     expect(dialog).toHaveTextContent('Template approved');
     expect(dialog).toHaveTextContent('Delivered');
   });
-  it('shows delivered once Meta reports it', () => {
+  it('goes away once delivered or read (the ticks show it)', () => {
     renderBubble({ ...base, template_state: 'approved', status: 'delivered', wa_message_id: 'wamid.9' });
-    expect(screen.getByTestId('template-stages')).toHaveAccessibleName('Template: Delivered');
+    expect(screen.queryByTestId('template-stages')).toBeNull();
   });
   it('is absent on ordinary messages', () => {
     renderBubble({ ...base, status: 'delivered' });

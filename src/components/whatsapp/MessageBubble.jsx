@@ -772,7 +772,8 @@ function pillKind(stage, msg) {
 function TemplateStages({ msg }) {
   const [open, setOpen] = useState(false);
   const stage = templateStage(msg);
-  if (!stage) return null;
+  // Delivered (or read): the bubble's own ticks say so, the pill goes away.
+  if (!stage || stage.step === 2) return null;
   const kind = pillKind(stage, msg);
   const style =
     kind === 'error'
