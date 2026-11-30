@@ -52,33 +52,43 @@ export function useRules() {
   });
 }
 
-// The chat list as last seen on this device, per workspace. Like WhatsApp,
-// the inbox shows it straight away on open and refreshes it in the
-// background, instead of a spinner until the server answers. Cleared on
-// sign-out (clearDeviceInboxCache).
-const CONTACTS_STORE_PREFIX = 'wa_contacts_v1_';
+// The chat list works like WhatsApp's:
+//  * the list as last seen is kept on this device (per workspace) and shown
+//    the moment the inbox opens;
+//  * after that the server is only asked what changed since (?since=), which
+//    is a handful of chats rather than all of them;
+//  * with nothing on the device, the 25 newest chats load first and more load
+//    as the list is scrolled (useLoadMoreContacts).
+// Cleared on sign-out (clearDeviceInboxCache).
+const CONTACTS_STORE_PREFIX = 'wa_contacts_v2_';
 const CONTACTS_STORE_MAX = 400;
+export const CONTACTS_PAGE_SIZE = 25;
+const contactsMetaKey = ['whatsapp_contacts_meta'];
 
 function readStoredContacts(workspaceId) {
-  if (!workspaceId) return undefined;
+  if (!workspaceId) return null;
   try {
+    localStorage.removeItem('wa_contacts_v1_' + workspaceId); // replaced by v2
     const raw = localStorage.getItem(CONTACTS_STORE_PREFIX + workspaceId);
     const parsed = raw ? JSON.parse(raw) : null;
-    return Array.isArray(parsed?.contacts) && parsed.contacts.length ? parsed.contacts : undefined;
+    return Array.isArray(parsed?.contacts) && parsed.contacts.length ? parsed : null;
   } catch {
-    return undefined;
+    return null;
   }
 }
 
-function writeStoredContacts(workspaceId, contacts) {
+function writeStoredContacts(workspaceId, contacts, meta) {
   if (!workspaceId || !Array.isArray(contacts)) return;
   try {
     let list = contacts.slice(0, CONTACTS_STORE_MAX);
-    let json = JSON.stringify({ contacts: list });
+    let trimmed = list.length < contacts.length;
+    const save = () => JSON.stringify({ contacts: list, meta: trimmed ? { ...meta, trimmed: true } : meta });
+    let json = save();
     // Stay well inside the browser's storage quota.
-    while (json.length > 1_500_000 && list.length > 50) {
+    while (json.length > 1_000_000 && list.length > 50) {
       list = list.slice(0, Math.floor(list.length / 2));
-      json = JSON.stringify({ contacts: list });
+      trimmed = true;
+      json = save();
     }
     localStorage.setItem(CONTACTS_STORE_PREFIX + workspaceId, json);
   } catch {
@@ -86,11 +96,30 @@ function writeStoredContacts(workspaceId, contacts) {
   }
 }
 
+/** Newest activity of a chat, for ordering the merged list. */
+function contactActivity(c) {
+  const t = Date.parse(c?.last_message_at || c?.last_message?.created_at || c?.last_seen || '') || 0;
+  return t;
+}
+
+/** Upsert `updates` into `list` by wa_id, newest activity first. */
+export function mergeContacts(list, updates) {
+  const byId = new Map((list ?? []).map((c) => [c.wa_id, c]));
+  for (const u of updates ?? []) {
+    if (!u?.wa_id) continue;
+    byId.set(u.wa_id, { ...(byId.get(u.wa_id) || {}), ...u });
+  }
+  return [...byId.values()].sort((x, y) => contactActivity(y) - contactActivity(x));
+}
+
 export function clearDeviceInboxCache() {
   try {
     for (let i = localStorage.length - 1; i >= 0; i -= 1) {
       const key = localStorage.key(i);
-      if (key && (key.startsWith(CONTACTS_STORE_PREFIX) || key.startsWith('wa_status_v1_'))) {
+      if (
+        key &&
+        (key.startsWith('wa_contacts_') || key.startsWith('wa_status_v1_') || key.startsWith(MSG_STORE_PREFIX))
+      ) {
         localStorage.removeItem(key);
       }
     }
@@ -99,28 +128,124 @@ export function clearDeviceInboxCache() {
   }
 }
 
+export async function syncContacts(qc, workspaceId) {
+  const cached = qc.getQueryData(['whatsapp_contacts']);
+  const meta = qc.getQueryData(contactsMetaKey) || readStoredContacts(workspaceId)?.meta || null;
+
+  const firstPage = async () => {
+    const page = await conversationsApi.page({ limit: CONTACTS_PAGE_SIZE });
+    if (!page.syncAt) {
+      // Backend without sync support: the old full list.
+      const data = await conversationsApi.list();
+      const list = Array.isArray(data) ? data : (data?.data ?? []);
+      qc.setQueryData(contactsMetaKey, { syncAt: null, hasMore: false });
+      return list;
+    }
+    // A fresh start: the newest page; older chats load as the list scrolls.
+    const list = mergeContacts([], page.items);
+    const next = {
+      syncAt: page.syncAt,
+      hasMore: page.hasMore,
+      nextBefore: page.nextBefore,
+      nextBeforeWaId: page.nextBeforeWaId,
+    };
+    qc.setQueryData(contactsMetaKey, next);
+    writeStoredContacts(workspaceId, list, next);
+    return list;
+  };
+
+  if (!cached?.length || !meta?.syncAt) return firstPage();
+  const delta = await conversationsApi.since(meta.syncAt);
+  if (delta.full || !delta.syncAt) return firstPage();
+  const list = delta.items.length ? mergeContacts(cached, delta.items) : cached;
+  const next = { ...meta, syncAt: delta.syncAt };
+  qc.setQueryData(contactsMetaKey, next);
+  writeStoredContacts(workspaceId, list, next);
+  return list;
+}
+
 export function useContacts() {
   const workspaceId = useAuthStore((st) => st.profile?.workspace_id);
+  const qc = useQueryClient();
   return useQuery({
     queryKey: ['whatsapp_contacts'],
-    // Realtime patches this list in place (see WhatsApp.jsx), so it rarely
-    // needs a refetch; remounting the inbox shows the cached list instantly.
+    // Realtime patches this list in place (see WhatsApp.jsx); a refetch only
+    // asks for what changed, so it is cheap.
     staleTime: 60000,
     gcTime: 30 * 60 * 1000,
-    // The device's saved list renders at once; dated 0 so it is refreshed
-    // from the server immediately.
-    initialData: () => (ENV.USE_MOCK ? undefined : readStoredContacts(workspaceId)),
+    // The device's saved list renders at once; dated 0 so it syncs at once.
+    initialData: () => {
+      if (ENV.USE_MOCK) return undefined;
+      const stored = readStoredContacts(workspaceId);
+      if (stored && !qc.getQueryData(contactsMetaKey)) qc.setQueryData(contactsMetaKey, stored.meta || null);
+      return stored?.contacts;
+    },
     initialDataUpdatedAt: 0,
     queryFn: async () => {
       if (ENV.USE_MOCK) return mockDb.contacts;
-      // Route through workspace-scoped backend endpoint instead of hitting
-      // whatsapp_contacts directly with the anon key — backend enforces
-      // workspace isolation via @require_workspace.
-      const data = await conversationsApi.list();
-      const list = Array.isArray(data) ? data : (data?.data ?? []);
-      writeStoredContacts(workspaceId, list);
-      return list;
+      // Workspace-scoped backend endpoint (@require_workspace), never the
+      // contacts table directly.
+      return syncContacts(qc, workspaceId);
     },
+  });
+}
+
+/**
+ * Older chats, a page at a time, as the list is scrolled down.
+ * { hasMore, loading, loadMore }
+ */
+export function useLoadMoreContacts() {
+  const qc = useQueryClient();
+  const workspaceId = useAuthStore((st) => st.profile?.workspace_id);
+  const metaQ = useQuery({ queryKey: contactsMetaKey, queryFn: () => null, enabled: false, staleTime: Infinity });
+  const [loading, setLoading] = useState(false);
+  const inFlight = useRef(false);
+  const meta = metaQ.data;
+  const loadMore = useCallback(async () => {
+    const m = qc.getQueryData(contactsMetaKey);
+    if (inFlight.current || !m?.hasMore || ENV.USE_MOCK) return;
+    inFlight.current = true;
+    setLoading(true);
+    try {
+      let before = m.nextBefore;
+      let beforeWaId = m.nextBeforeWaId;
+      if (!before && !beforeWaId) {
+        // Trimmed device list: continue from the oldest chat it holds.
+        const list = qc.getQueryData(['whatsapp_contacts']) ?? [];
+        const oldest = list[list.length - 1];
+        before = oldest?.last_seen || null;
+        beforeWaId = oldest?.wa_id || null;
+      }
+      const page = await conversationsApi.page({ limit: CONTACTS_PAGE_SIZE, before, beforeWaId });
+      const list = mergeContacts(qc.getQueryData(['whatsapp_contacts']) ?? [], page.items);
+      const next = {
+        ...(qc.getQueryData(contactsMetaKey) || {}),
+        hasMore: page.hasMore,
+        nextBefore: page.nextBefore,
+        nextBeforeWaId: page.nextBeforeWaId,
+        trimmed: false,
+      };
+      qc.setQueryData(['whatsapp_contacts'], list);
+      qc.setQueryData(contactsMetaKey, next);
+      writeStoredContacts(workspaceId, list, next);
+    } catch (e) {
+      console.error('Loading more chats failed:', e);
+    } finally {
+      inFlight.current = false;
+      setLoading(false);
+    }
+  }, [qc, workspaceId]);
+  return { hasMore: Boolean(meta?.hasMore), loading, loadMore };
+}
+
+/** Server-side chat search, so chats not loaded on this device are found too. */
+export function useContactSearch(q) {
+  const term = (q || '').trim();
+  return useQuery({
+    queryKey: ['whatsapp_contacts_search', term],
+    enabled: term.length >= 2 && !ENV.USE_MOCK,
+    staleTime: 30000,
+    queryFn: async () => (await conversationsApi.page({ limit: 50, q: term })).items,
   });
 }
 
@@ -277,11 +402,64 @@ function windowNeedsOlder(rows, hasOlder) {
   return Boolean(t) && Date.now() - t < WINDOW_MS;
 }
 
+// The newest messages of the chats opened most recently, kept on this device
+// so reopening one shows it at once, before the network answers (like
+// WhatsApp). Per workspace; the last MSG_STORE_CHATS chats, MSG_STORE_PER_CHAT
+// messages each, without the bulky OCR / image-understanding text.
+const MSG_STORE_PREFIX = 'wa_msgs_v1_';
+const MSG_STORE_CHATS = 30;
+const MSG_STORE_PER_CHAT = 50;
+const MSG_STORE_DROP = ['media_text', 'media_summary'];
+
+function readStoredMessages(workspaceId, waId) {
+  if (!workspaceId || !waId) return undefined;
+  try {
+    const raw = localStorage.getItem(`${MSG_STORE_PREFIX}${workspaceId}_${waId}`);
+    const rows = raw ? JSON.parse(raw) : null;
+    return Array.isArray(rows) && rows.length ? rows : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeStoredMessages(workspaceId, waId, rows) {
+  if (!workspaceId || !waId || !Array.isArray(rows)) return;
+  try {
+    const keep = rows
+      .filter((m) => !String(m.id || '').startsWith('temp_'))
+      .slice(-MSG_STORE_PER_CHAT)
+      .map((m) => {
+        const out = { ...m };
+        for (const k of MSG_STORE_DROP) delete out[k];
+        return out;
+      });
+    const indexKey = `${MSG_STORE_PREFIX}${workspaceId}_index`;
+    let index = [];
+    try {
+      index = JSON.parse(localStorage.getItem(indexKey) || '[]');
+    } catch {
+      index = [];
+    }
+    index = [waId, ...index.filter((w) => w !== waId)];
+    for (const old of index.slice(MSG_STORE_CHATS)) localStorage.removeItem(`${MSG_STORE_PREFIX}${workspaceId}_${old}`);
+    index = index.slice(0, MSG_STORE_CHATS);
+    localStorage.setItem(`${MSG_STORE_PREFIX}${workspaceId}_${waId}`, JSON.stringify(keep));
+    localStorage.setItem(indexKey, JSON.stringify(index));
+  } catch {
+    /* quota: this chat is just not kept on the device */
+  }
+}
+
 export function useMessages(waId) {
   const qc = useQueryClient();
+  const workspaceId = useAuthStore((st) => st.profile?.workspace_id);
   return useQuery({
     queryKey: ['whatsapp_messages', waId],
     enabled: Boolean(waId),
+    // The chat as last seen on this device shows at once; dated 0 so the
+    // newest page is read straight away and merged in.
+    initialData: () => (ENV.USE_MOCK ? undefined : readStoredMessages(workspaceId, waId)),
+    initialDataUpdatedAt: 0,
     // Realtime INSERT/UPDATE events stream into this cache key, and a socket
     // that reconnects triggers a refetch, so this is only a slow safety net.
     // A refetch reads just the newest page and merges it.
@@ -289,7 +467,11 @@ export function useMessages(waId) {
     refetchIntervalInBackground: false,
     staleTime: 30000,
     gcTime: 600000, // reopening a chat within 10 min shows it instantly
-    queryFn: () => prefetchMessages(qc, waId),
+    queryFn: async () => {
+      const rows = await prefetchMessages(qc, waId);
+      writeStoredMessages(workspaceId, waId, rows);
+      return rows;
+    },
   });
 }
 

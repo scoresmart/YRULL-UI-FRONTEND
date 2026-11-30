@@ -53,6 +53,11 @@ export async function authFetch(url, options = {}) {
  * sanctioned way to talk to our API — never swallow with `.catch(() => ({}))`.
  */
 async function apiJSON(method, path, init = {}) {
+  return (await apiJSONWithHeaders(method, path, init)).body;
+}
+
+/** apiJSON that also returns the response headers (paging / sync cursors). */
+async function apiJSONWithHeaders(method, path, init = {}) {
   const url = `${ENV.API_BASE_URL}${path}`;
   const response = await authFetch(url, { method, ...init });
   let body = null;
@@ -77,7 +82,7 @@ async function apiJSON(method, path, init = {}) {
     if (isMetaAuthError(error)) markMetaAuthError();
     throw error;
   }
-  return body;
+  return { body, headers: response.headers };
 }
 
 /**
@@ -403,6 +408,34 @@ export const conversationsApi = {
   // Without a limit the backend returned only the 20 most recent chats, and
   // the inbox couldn't scroll past them.
   list: () => apiJSON('GET', '/whatsapp/conversations?limit=1000'),
+  // One page of the chat list, newest first. Returns the rows plus the cursor
+  // for the next page and syncAt (pass it to since() later). syncAt is null on
+  // a backend without sync support; callers then fall back to list().
+  async page({ limit = 25, before, beforeWaId, q } = {}) {
+    const qs = new URLSearchParams({ limit: String(limit), page: '1' });
+    if (before) qs.set('before', before);
+    if (beforeWaId) qs.set('before_wa_id', beforeWaId);
+    if (q) qs.set('q', q);
+    const { body, headers } = await apiJSONWithHeaders('GET', `/whatsapp/conversations?${qs}`);
+    return {
+      items: Array.isArray(body) ? body : [],
+      hasMore: headers.get('X-Has-More') === 'true',
+      nextBefore: headers.get('X-Next-Before') || null,
+      nextBeforeWaId: headers.get('X-Next-Before-Wa-Id') || null,
+      syncAt: headers.get('X-Sync-At') || null,
+    };
+  },
+  // Only the chats that changed since a previous syncAt. full=true means too
+  // much changed: reload the first page instead.
+  async since(syncAt) {
+    const qs = new URLSearchParams({ since: syncAt });
+    const { body, headers } = await apiJSONWithHeaders('GET', `/whatsapp/conversations?${qs}`);
+    return {
+      items: Array.isArray(body) ? body : [],
+      full: headers.get('X-Sync-Full') === 'true',
+      syncAt: headers.get('X-Sync-At') || null,
+    };
+  },
   // Server-side read state, so unread badges agree across devices. Older
   // backends don't have the route; callers treat a failure as harmless.
   markRead: (waId, readAt) =>

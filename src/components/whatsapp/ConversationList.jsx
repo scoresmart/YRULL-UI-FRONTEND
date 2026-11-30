@@ -22,7 +22,7 @@ import { cn, initialsFromName, pastelClassFromString, formatPhone } from '../../
 import { tagDot } from '../../lib/tagColors';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../ui/dropdown-menu';
 import { useChatStore } from '../../store/chatStore';
-import { useContacts, useTags, useContactTags } from '../../lib/dataHooks';
+import { useContacts, useTags, useContactTags, useLoadMoreContacts, useContactSearch } from '../../lib/dataHooks';
 import { supabase } from '../../lib/supabase';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { conversationsApi } from '../../lib/api';
@@ -170,6 +170,26 @@ const NO_TAGS = [];
 // remembered size keeps the scrollbar steady once a row has been seen.
 const ROW_STYLE = { contentVisibility: 'auto', containIntrinsicSize: 'auto 73px' };
 
+/** Grey placeholder rows while chats load, like WhatsApp's. */
+function ConversationSkeleton({ rows = 8 }) {
+  return (
+    <div aria-hidden="true" data-testid="chat-skeleton">
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className="flex items-center gap-3 py-3 pl-3 pr-4">
+          <div className="h-[49px] w-[49px] shrink-0 animate-pulse rounded-full bg-gray-200" />
+          <div className="min-w-0 flex-1 space-y-2 border-b border-gray-100 pb-3">
+            <div className="flex justify-between gap-4">
+              <div className="h-3.5 w-2/5 animate-pulse rounded bg-gray-200" />
+              <div className="h-3 w-10 animate-pulse rounded bg-gray-100" />
+            </div>
+            <div className="h-3 w-3/4 animate-pulse rounded bg-gray-100" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 const ConversationRow = memo(function ConversationRow({
   contact,
   lastMessage,
@@ -285,6 +305,8 @@ export function ConversationList({ className }) {
   const queryClient = useQueryClient();
 
   const contactsQ = useContacts();
+  const more = useLoadMoreContacts();
+  const searchQ = useContactSearch(debouncedSearch);
   const tagsQ = useTags();
   const contactTagsQ = useContactTags();
   const contacts = contactsQ.data;
@@ -402,6 +424,9 @@ export function ConversationList({ className }) {
         const phone = formatPhone(c.wa_id || c.phone || '').toLowerCase();
         return name.includes(q) || phone.includes(q);
       });
+      // Plus matches from the server: chats not loaded on this device yet.
+      const have = new Set(list.map((c) => c.wa_id));
+      for (const c of searchQ.data ?? []) if (c?.wa_id && !have.has(c.wa_id)) list.push(c);
     }
 
     // Filter by filter type
@@ -443,7 +468,16 @@ export function ConversationList({ className }) {
     });
 
     return list;
-  }, [contactsQ.data, debouncedSearch, filter, unreadCounts, lastMessages, sort, tagFilter, contactTagsQ.data, favouriteWaIds]);
+  }, [contactsQ.data, searchQ.data, debouncedSearch, filter, unreadCounts, lastMessages, sort, tagFilter, contactTagsQ.data, favouriteWaIds]);
+
+  // A tall screen the loaded chats don't fill can't be scrolled, so keep
+  // loading pages until it is (or there are no more).
+  const listRef = useRef(null);
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el || debouncedSearch || !more.hasMore || more.loading) return;
+    if (el.scrollHeight - el.clientHeight < 600) more.loadMore();
+  }, [items.length, debouncedSearch, more]);
 
   const totalUnreadChats = useMemo(
     () => Object.values(unreadCounts).filter((n) => n > 0).length,
@@ -567,18 +601,25 @@ export function ConversationList({ className }) {
 
       <div className="flex-1 overflow-hidden">
         {contactsQ.isLoading ? (
-          <div className="flex h-full items-center justify-center">
-            <div className="flex flex-col items-center gap-3">
-              <Loader2 className="h-6 w-6 animate-spin text-gray-400" />
-              <span className="text-[14px] text-[#667781]">Loading chats…</span>
-            </div>
-          </div>
+          <ConversationSkeleton />
+        ) : items.length === 0 && debouncedSearch && searchQ.isFetching ? (
+          <ConversationSkeleton rows={3} />
         ) : items.length === 0 ? (
           <div className="px-8 py-12 text-center text-[14px] text-[#667781]">
             {search ? 'No chats match your search' : filter === 'unread' ? 'No unread chats' : 'No chats yet'}
           </div>
         ) : (
-          <div className="h-full overflow-auto">
+          <div
+            ref={listRef}
+            className="h-full overflow-auto"
+            onScroll={(e) => {
+              // Near the bottom: the next page of older chats.
+              const el = e.currentTarget;
+              if (!debouncedSearch && more.hasMore && el.scrollHeight - el.scrollTop - el.clientHeight < 600) {
+                more.loadMore();
+              }
+            }}
+          >
             {items.map((contact) => (
               <ConversationRow
                 key={contact.wa_id || contact.id}
@@ -593,6 +634,7 @@ export function ConversationList({ className }) {
                 onHover={onHover}
               />
             ))}
+            {!debouncedSearch && more.hasMore ? <ConversationSkeleton rows={3} /> : null}
           </div>
         )}
       </div>
