@@ -7,9 +7,9 @@ import { useEffect, useState } from 'react';
  * iOS doesn't shrink the page for the keyboard: it scrolls the page and pans
  * the visible area instead, so a `position: fixed; inset: 0` chat slid up
  * (header off screen) and left a gap above the keyboard. While `enabled`, the
- * page itself is locked so iOS can't scroll it, any scroll it does is undone,
- * and this returns { open, height, top } of the visible area to size the chat
- * to. `?kbdebug=1` in the URL shows the numbers on screen.
+ * page itself is locked so iOS can't scroll it, and this returns
+ * { open, height, top } of the visible area to size the chat to. (Undoing
+ * iOS's scroll with scrollTo fought it and made the chat shake.) `?kbdebug=1` in the URL shows the numbers on screen.
  */
 export function useKeyboardViewport(enabled = true) {
   const [state, setState] = useState({ open: false, height: 0, top: 0, debug: '' });
@@ -34,8 +34,6 @@ export function useKeyboardViewport(enabled = true) {
     const update = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        // iOS scrolls the page to show the focused box; put it back.
-        if (window.scrollY !== 0 || window.scrollX !== 0) window.scrollTo(0, 0);
         // More than ~120px hidden at the bottom: the keyboard is on screen.
         const open = window.innerHeight - vv.height > 120;
         const next = open
@@ -44,8 +42,11 @@ export function useKeyboardViewport(enabled = true) {
         next.debug = debug
           ? `inner ${window.innerHeight} vv ${Math.round(vv.height)} off ${Math.round(vv.offsetTop)} sy ${Math.round(window.scrollY)}`
           : '';
+        // Ignore 1-2px wobbles while iOS animates the keyboard: re-sizing the
+        // chat on each of them made it shake.
+        const near = (a, b) => Math.abs(a - b) <= 2;
         setState((prev) =>
-          prev.open === next.open && prev.height === next.height && prev.top === next.top && prev.debug === next.debug
+          prev.open === next.open && near(prev.height, next.height) && near(prev.top, next.top) && prev.debug === next.debug
             ? prev
             : next,
         );
@@ -54,13 +55,11 @@ export function useKeyboardViewport(enabled = true) {
     update();
     vv.addEventListener('resize', update);
     vv.addEventListener('scroll', update);
-    window.addEventListener('scroll', update, { passive: true });
     window.addEventListener('focusin', update);
     return () => {
       cancelAnimationFrame(frame);
       vv.removeEventListener('resize', update);
       vv.removeEventListener('scroll', update);
-      window.removeEventListener('scroll', update);
       window.removeEventListener('focusin', update);
       html.style.overflow = saved.htmlOverflow;
       body.style.overflow = saved.bodyOverflow;
