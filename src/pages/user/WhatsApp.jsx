@@ -228,7 +228,8 @@ export function WhatsAppPage() {
   const setSelectedWaId = useChatStore((s) => s.setSelectedWaId);
   const wa = useWhatsAppIntegration();
   const isMobile = useIsMobile();
-  const keyboard = useKeyboardViewport(isMobile);
+  // Only while a chat is open full-screen on a phone (it locks page scrolling).
+  const keyboard = useKeyboardViewport(isMobile && Boolean(selectedWaId));
   // Open by default on desktop; closed on mobile (it opens as a full-screen
   // drawer there, so it must not cover the thread on load).
   const [showContactInfo, setShowContactInfo] = useState(() => !isMobile);
@@ -515,6 +516,11 @@ export function WhatsAppPage() {
               )}
               style={keyboard.open ? { top: keyboard.top, height: keyboard.height } : undefined}
             >
+              {keyboard.debug ? (
+                <div className="pointer-events-none absolute left-1 top-1 z-50 rounded bg-black/70 px-1.5 py-0.5 font-mono text-[10px] text-white">
+                  {keyboard.debug}
+                </div>
+              ) : null}
               <ChatWindow
                 connected={wa.connected}
                 onBack={() => setSelectedWaId(null)}

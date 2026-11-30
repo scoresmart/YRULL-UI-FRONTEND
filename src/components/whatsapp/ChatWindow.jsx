@@ -694,6 +694,9 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
     if (!inner || typeof ResizeObserver === 'undefined') return undefined;
     const ro = new ResizeObserver(() => atBottomRef.current && scrollToBottom(false));
     ro.observe(inner);
+    // The list itself getting shorter (the phone keyboard opening) must keep
+    // the newest messages sitting on the message box, like WhatsApp.
+    if (listRef.current) ro.observe(listRef.current);
     return () => ro.disconnect();
   }, [selectedWaId, messagesQ.isLoading, scrollToBottom]);
 
