@@ -613,8 +613,26 @@ export function ChatWindow({ connected = true, onBack, onToggleInfo, className, 
           })
           .catch(() => {});
       },
+      onResend: async (msg) => {
+        const sending = toast.loading('Sending again…');
+        try {
+          await whatsappApi.resendMessage(msg.id);
+          patchCached(msg.id, { status: 'accepted', error_code: null, error_title: null, error_details: null });
+          toast.success('Sent again', { id: sending });
+          refreshMessages();
+        } catch (err) {
+          toast.error(err.message || 'Could not send it again', { id: sending });
+        }
+      },
       onDelete: (msg) => {
         if (replyToRef.current?.id === msg.id) setReplyTo(null);
+        // Waiting for its template: deleting cancels it for good (no undo).
+        if (msg.template_state === 'pending') {
+          updateMessage(msg, { deleted_at: new Date().toISOString() }, { deleted: true }, 'Could not cancel the message')
+            .then(() => toast.success('Cancelled — it won’t be sent'))
+            .catch(() => {});
+          return;
+        }
         updateMessage(msg, { deleted_at: new Date().toISOString() }, { deleted: true }, 'Could not delete the message')
           .then(() =>
             toast(

@@ -316,6 +316,9 @@ export const whatsappApi = {
   forward: ({ messageId, to }) =>
     apiJSON('POST', '/whatsapp/forward', { body: JSON.stringify({ message_id: messageId, to }) }),
 
+  // "Send again" on one of our voice notes WhatsApp didn't deliver (goes as MP3).
+  resendMessage: (id) => apiJSON('POST', `/whatsapp/messages/${encodeURIComponent(id)}/resend`),
+
   // changes: any of { starred, pinned, deleted } (booleans).
   updateMessage: (id, changes) =>
     apiJSON('PATCH', `/whatsapp/messages/${encodeURIComponent(id)}`, { body: JSON.stringify(changes) }),

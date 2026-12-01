@@ -31,6 +31,7 @@ import {
   Pin,
   PinOff,
   Play,
+  RotateCcw,
   ShieldCheck,
   Star,
   StarOff,
@@ -1056,7 +1057,21 @@ function MessageMenu({ msg, media, inbound }) {
       icon: msg.starred ? StarOff : Star,
       onSelect: () => actions.onToggleStar(msg),
     },
-    actions && saved && { label: 'Delete for me', icon: Trash2, danger: true, onSelect: () => actions.onDelete(msg) },
+    // A voice note WhatsApp didn't deliver goes again only when someone asks.
+    actions && saved && !inbound && type === 'audio' && msg.status === 'failed' && msg.media_id && {
+      label: 'Send again',
+      icon: RotateCcw,
+      disabled: !windowOpen,
+      title: windowOpen ? undefined : closedHint,
+      onSelect: () => actions.onResend(msg),
+    },
+    actions && saved && {
+      // Still waiting for its template: deleting it means it is never sent.
+      label: msg.template_state === 'pending' ? 'Cancel and delete' : 'Delete for me',
+      icon: Trash2,
+      danger: true,
+      onSelect: () => actions.onDelete(msg),
+    },
   ].filter(Boolean);
   if (!items.length) return null;
 
