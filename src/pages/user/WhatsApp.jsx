@@ -3,7 +3,6 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ConversationList } from '../../components/whatsapp/ConversationList';
 import { ChatWindow } from '../../components/whatsapp/ChatWindow';
 import { ContactInfoPanel } from '../../components/whatsapp/ContactInfoPanel';
-import { IncomingCallNotification } from '../../components/whatsapp/IncomingCallNotification';
 import { WhatsAppConnectionCard } from '../../components/whatsapp/WhatsAppConnectionCard';
 import { useRealtime } from '../../hooks/useRealtime';
 import { useWhatsAppIntegration } from '../../hooks/useWhatsAppIntegration';
@@ -547,7 +546,6 @@ export function WhatsAppPage() {
             <ContactInfoPanel onClose={closeContactInfo} />
           ))}
       </div>
-      {!isTutor && <IncomingCallNotification />}
     </div>
   );
 }

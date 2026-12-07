@@ -5,6 +5,8 @@ import { TopNav } from './TopNav';
 import { SidebarProvider } from './SidebarContext';
 import { cn } from '../../lib/utils';
 import { Skeleton } from '../ui/skeleton';
+import { IncomingCallNotification } from '../whatsapp/IncomingCallNotification';
+import { useIsTutor } from '../../hooks/useIsTutor';
 
 // Shown inside the layout while a page's code downloads, so moving between
 // pages keeps the sidebar and top bar instead of blanking the whole screen.
@@ -34,11 +36,15 @@ function UserLayoutContent() {
 }
 
 export function UserLayout() {
+  // Calls ring on every page, not only in the inbox, and keep going while you
+  // move around the app (minimised to the green bar).
+  const isTutor = useIsTutor();
   return (
     <SidebarProvider>
       <div className="min-h-screen bg-white">
         <Sidebar />
         <UserLayoutContent />
+        {!isTutor && <IncomingCallNotification />}
       </div>
     </SidebarProvider>
   );

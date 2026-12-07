@@ -224,11 +224,12 @@ export const whatsappApi = {
   // authFetch already attaches the header, so callers don't need to thread it.
   getPendingCalls: () => apiJSON('GET', '/whatsapp/calls/pending'),
 
-  acceptCall: ({ call_id, sdp, sdp_type = 'answer' }) =>
-    apiJSON('POST', '/whatsapp/call/accept', { body: JSON.stringify({ call_id, sdp, sdp_type }) }),
+  // `from` lets the server tell the other staff phones to stop ringing.
+  acceptCall: ({ call_id, sdp, sdp_type = 'answer', from = '' }) =>
+    apiJSON('POST', '/whatsapp/call/accept', { body: JSON.stringify({ call_id, sdp, sdp_type, from }) }),
 
-  rejectCall: (call_id) =>
-    apiJSON('POST', '/whatsapp/call/reject', { body: JSON.stringify({ call_id }) }),
+  rejectCall: (call_id, from = '') =>
+    apiJSON('POST', '/whatsapp/call/reject', { body: JSON.stringify({ call_id, from }) }),
 
   hangupCall: (call_id) =>
     apiJSON('POST', '/whatsapp/call/hangup', { body: JSON.stringify({ call_id }) }),

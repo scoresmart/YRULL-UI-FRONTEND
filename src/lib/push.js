@@ -2,6 +2,7 @@
  * and report the current state. On iPhone this only works once the app has been
  * added to the Home Screen (iOS 16.4+). */
 import { pushApi } from './api';
+import { ENV } from './env';
 
 function urlBase64ToUint8Array(base64String) {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -37,7 +38,10 @@ export function isiOS() {
 export async function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return null;
   try {
-    return await navigator.serviceWorker.register('/sw.js');
+    // The worker declines calls from the notification itself, so it needs to
+    // know where the backend is.
+    const api = ENV.API_BASE_URL ? `?api=${encodeURIComponent(ENV.API_BASE_URL)}` : '';
+    return await navigator.serviceWorker.register(`/sw.js${api}`);
   } catch {
     return null;
   }

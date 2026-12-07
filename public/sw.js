@@ -24,6 +24,12 @@ self.addEventListener('push', (event) => {
 
       const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       const appInUse = wins.some((w) => w.visibilityState === 'visible');
+
+      if (data.type === 'call' || data.type === 'call_ended') {
+        await handleCallPush(data, wins, appInUse);
+        return;
+      }
+
       if (appInUse) {
         // The user is actively using Yrull — don't buzz them; the message shows
         // up live in the inbox. Nudge the open window to refresh, just in case.
@@ -50,8 +56,121 @@ self.addEventListener('push', (event) => {
   );
 });
 
+// -- WhatsApp calls ------------------------------------------------------------
+//
+// A ringing call shows as a notification with Answer / Decline (Android; an
+// iPhone shows no buttons, so tapping it opens the call screen). When the
+// call ends the server pushes again with the same tag: "Missed call", or the
+// notification simply goes away if somebody answered.
+
+// The backend's address, given when the app registered this worker
+// (/sw.js?api=...). Decline is sent straight there, no app needed.
+const API_BASE = (() => {
+  try {
+    return new URL(self.location.href).searchParams.get('api') || '';
+  } catch (e) {
+    return '';
+  }
+})();
+
+async function closeByTag(tag) {
+  const open = await self.registration.getNotifications({ tag });
+  open.forEach((n) => n.close());
+}
+
+async function handleCallPush(data, wins, appInUse) {
+  const tag = data.tag || `call-${data.call_id || ''}`;
+  if (data.type === 'call') {
+    // The open app rings on screen; just make sure it has seen the call.
+    wins.forEach((w) => {
+      try {
+        w.postMessage({ type: 'yrull-call', call_id: data.call_id, wa_id: data.wa_id });
+      } catch (e) {
+        /* ignore */
+      }
+    });
+    if (appInUse) return;
+    await self.registration.showNotification(`📞 ${data.title || 'Incoming call'}`, {
+      body: data.body || 'Incoming WhatsApp voice call',
+      tag,
+      renotify: true,
+      requireInteraction: true,
+      vibrate: [500, 250, 500, 250, 500],
+      icon: '/favicon.svg',
+      badge: '/favicon.svg',
+      actions: [
+        { action: 'decline', title: 'Decline' },
+        { action: 'answer', title: 'Answer' },
+      ],
+      data: {
+        type: 'call',
+        url: data.url || '/whatsapp',
+        wa_id: data.wa_id || '',
+        call_id: data.call_id || '',
+        decline_token: data.decline_token || '',
+      },
+    });
+    return;
+  }
+  // call_ended
+  await closeByTag(tag);
+  if (data.answered || appInUse) return;
+  await self.registration.showNotification(data.title || 'Missed call', {
+    body: data.body || 'Missed WhatsApp voice call',
+    tag,
+    icon: '/favicon.svg',
+    badge: '/favicon.svg',
+    data: { url: data.url || '/whatsapp', wa_id: data.wa_id || '' },
+  });
+}
+
+async function declineCall(info) {
+  if (!API_BASE || !info.call_id || !info.decline_token) return false;
+  try {
+    const r = await fetch(`${API_BASE}/whatsapp/call/decline-from-notification`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ call_id: info.call_id, token: info.decline_token }),
+    });
+    return r.ok;
+  } catch (e) {
+    return false;
+  }
+}
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  const callInfo = event.notification.data || {};
+  if (callInfo.type === 'call') {
+    if (event.action === 'decline') {
+      event.waitUntil(
+        (async () => {
+          if (await declineCall(callInfo)) return;
+          // Could not decline from here: open the call so it can be done there.
+          if (self.clients.openWindow) await self.clients.openWindow(callInfo.url || '/whatsapp');
+        })(),
+      );
+      return;
+    }
+    const answer = event.action === 'answer';
+    const target = `${callInfo.url || '/whatsapp'}${answer ? '&answer=1' : ''}`;
+    event.waitUntil(
+      (async () => {
+        const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        for (const win of wins) {
+          try {
+            await win.focus();
+            win.postMessage({ type: answer ? 'yrull-answer-call' : 'yrull-call', call_id: callInfo.call_id });
+            return;
+          } catch (e) {
+            /* try a fresh window */
+          }
+        }
+        if (self.clients.openWindow) await self.clients.openWindow(target);
+      })(),
+    );
+    return;
+  }
   const info = event.notification.data || {};
   const waId = info.wa_id || '';
   const target = info.url || (waId ? `/whatsapp?chat=${waId}` : '/whatsapp');
