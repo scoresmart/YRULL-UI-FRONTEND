@@ -30,7 +30,7 @@ import { useAuthStore } from '../../store/authStore';
 import { useIsDesktop } from '../../hooks/useMediaQuery';
 import { useAdsAccess } from '../../hooks/useAdsAccess';
 import { useSupportTicketsAccess } from '../../hooks/useSupportTicketsAccess';
-import { useIsTutor, TUTOR_HOME } from '../../hooks/useIsTutor';
+import { useIsTeamLogin, TUTOR_HOME } from '../../hooks/useIsTutor';
 import { preloadRoute } from '../../lib/routeChunks';
 
 const nav = [
@@ -65,8 +65,8 @@ export function Sidebar() {
   const isCollapsed = isDesktop && location.pathname.startsWith('/whatsapp');
   const ads = useAdsAccess();
   const support = useSupportTicketsAccess();
-  // Tutors get the inbox only.
-  const isTutor = useIsTutor();
+  // Tutors and staff get the inbox only.
+  const isTutor = useIsTeamLogin();
   const visibleNav = isTutor
     ? nav.filter((item) => item.to === TUTOR_HOME)
     : nav.filter((item) => !item.lmsAdminOnly || support.allowed);

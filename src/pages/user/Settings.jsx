@@ -82,7 +82,7 @@ function getTabs(role) {
     { key: 'whatsapp', label: 'WhatsApp', icon: Phone },
     { key: 'notifications', label: 'Notifications', icon: Bell },
     { key: 'team', label: 'Team Members', icon: Users },
-    { key: 'tutors', label: 'Tutors', icon: GraduationCap },
+    { key: 'tutors', label: 'Team logins', icon: GraduationCap },
     { key: 'billing', label: 'Billing', icon: CreditCard },
     { key: 'api', label: 'API Keys', icon: Key },
   ];

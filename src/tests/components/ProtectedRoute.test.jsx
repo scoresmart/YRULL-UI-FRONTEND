@@ -23,6 +23,7 @@ function renderProtected(authState, { requiredRole = 'user' } = {}) {
         <Route path="/login" element={<div data-testid="login-page">Login</div>} />
         <Route path="/dashboard" element={<div data-testid="dashboard">Dashboard</div>} />
         <Route path="/admin" element={<div data-testid="admin">Admin</div>} />
+        <Route path="/whatsapp" element={<div data-testid="inbox">Inbox</div>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -66,5 +67,12 @@ describe('ProtectedRoute', () => {
     });
     renderProtected({ status: 'authed', session: {} }, { requiredRole: 'admin' });
     expect(screen.getByTestId('dashboard')).toBeInTheDocument();
+  });
+
+  it.each(['tutor', 'staff'])('sends a %s login straight to the inbox', (role) => {
+    useAuth.mockReturnValue({ status: 'authed', session: { user: { id: '1' } }, profile: { role } });
+    renderProtected({ status: 'authed', session: {} });
+    expect(screen.getByTestId('inbox')).toBeInTheDocument();
+    expect(screen.queryByTestId('protected-content')).not.toBeInTheDocument();
   });
 });

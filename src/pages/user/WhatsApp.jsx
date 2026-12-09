@@ -22,7 +22,8 @@ import {
   mergeContactRow,
   updateMessage,
 } from '../../lib/inboxCache';
-import { useIsTutor } from '../../hooks/useIsTutor';
+import { useIsTutor, useIsTeamLogin } from '../../hooks/useIsTutor';
+import { TeamNotifyBanner } from '../../components/whatsapp/TeamNotifyBanner';
 import { MessageSquare, Loader2, ChevronLeft, ChevronRight, Users, UserCheck, Clock, Plus, GraduationCap } from 'lucide-react';
 
 const MEDIA_PREVIEW = {
@@ -235,6 +236,8 @@ export function WhatsAppPage() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   // Tutors: Enrolled students' chats only, no labels, contact panel or calls.
   const isTutor = useIsTutor();
+  // Tutors and staff: no Settings page, so notifications are turned on here.
+  const isTeamLogin = useIsTeamLogin();
 
   // /whatsapp?chat=<number> opens that chat, e.g. from a "Reply to <student>"
   // alert sent to the team on WhatsApp.
@@ -492,9 +495,10 @@ export function WhatsAppPage() {
   const showThread = isMobile ? !!selectedWaId : true;
 
   return (
-    <div className="-mx-4 -my-4 h-[calc(100vh-56px-env(safe-area-inset-top))] sm:-mx-6 sm:-my-6 sm:h-[calc(100vh-64px-env(safe-area-inset-top))] lg:-mx-8 lg:-my-8">
+    <div className="-mx-4 -my-4 flex h-[calc(100vh-56px-env(safe-area-inset-top))] flex-col sm:-mx-6 sm:-my-6 sm:h-[calc(100vh-64px-env(safe-area-inset-top))] lg:-mx-8 lg:-my-8">
       {isTutor && !isMobile && <TutorBar />}
-      <div className={cn('flex', isTutor && !isMobile ? 'h-[calc(100%-56px)]' : 'h-full')}>
+      {isTeamLogin && showList && <TeamNotifyBanner />}
+      <div className="flex min-h-0 flex-1">
         {!isMobile && !isTutor && (
           <LabelsSidebar
             collapsed={sidebarCollapsed}

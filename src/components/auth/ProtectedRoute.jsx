@@ -1,7 +1,7 @@
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { Skeleton } from '../ui/skeleton';
-import { TUTOR_HOME } from '../../hooks/useIsTutor';
+import { TUTOR_HOME, TEAM_ROLES } from '../../hooks/useIsTutor';
 
 export function ProtectedRoute({ children, requiredRole }) {
   const { status, session, profile } = useAuth();
@@ -32,8 +32,8 @@ export function ProtectedRoute({ children, requiredRole }) {
   // Role-gated routes
   if (requiredRole === 'admin' && role !== 'admin') return <Navigate to="/dashboard" replace />;
   if (requiredRole === 'user' && role === 'admin') return <Navigate to="/admin" replace />;
-  // Tutors have the inbox and nothing else.
-  if (role === 'tutor' && location.pathname !== TUTOR_HOME) return <Navigate to={TUTOR_HOME} replace />;
+  // Tutors and staff have the inbox and nothing else.
+  if (TEAM_ROLES.includes(role) && location.pathname !== TUTOR_HOME) return <Navigate to={TUTOR_HOME} replace />;
 
   return children;
 }

@@ -1,10 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
 import { adsApi } from '../lib/api';
-import { useIsTutor } from './useIsTutor';
+import { useIsTeamLogin } from './useIsTutor';
 
 /** Whether this workspace gets the ads dashboard (only Score Smart's does). */
 export function useAdsAccess() {
-  const isTutor = useIsTutor();
+  const isTutor = useIsTeamLogin();
   const q = useQuery({
     enabled: !isTutor,
     queryKey: ['ads-access'],

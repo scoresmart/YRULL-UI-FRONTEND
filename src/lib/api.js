@@ -479,11 +479,19 @@ export const integrationsApi = {
 
 export const tutorsApi = {
   list: () => apiJSON('GET', '/api/tutors'),
-  create: ({ name, email, password }) =>
-    apiJSON('POST', '/api/tutors', { body: JSON.stringify({ name, email, password }) }),
+  create: ({ name, email, password, role = 'tutor' }) =>
+    apiJSON('POST', '/api/tutors', { body: JSON.stringify({ name, email, password, role }) }),
   setPassword: (id, password) =>
     apiJSON('POST', `/api/tutors/${encodeURIComponent(id)}/password`, { body: JSON.stringify({ password }) }),
   remove: (id) => apiJSON('DELETE', `/api/tutors/${encodeURIComponent(id)}`),
+};
+
+// Team working hours (Melbourne time; day_of_week 0 = Sunday) and reply times.
+export const teamApi = {
+  hours: (id) => apiJSON('GET', `/api/team/${encodeURIComponent(id)}/hours`),
+  setHours: (id, hours) =>
+    apiJSON('PUT', `/api/team/${encodeURIComponent(id)}/hours`, { body: JSON.stringify({ hours }) }),
+  replyTimes: (days = 7) => apiJSON('GET', `/api/team/reply-times?days=${encodeURIComponent(days)}`),
 };
 
 // -- Workspace Members API ----------------------------------------------------
