@@ -632,6 +632,9 @@ export const pushApi = {
   vapidKey: () => apiJSON('GET', '/api/push/vapid-key'),
   subscribe: (subscription) => apiJSON('POST', '/api/push/subscribe', { body: JSON.stringify(subscription) }),
   unsubscribe: (endpoint) => apiJSON('POST', '/api/push/unsubscribe', { body: JSON.stringify({ endpoint }) }),
+  // This phone has Yrull on screen (inbox page or not), so the server skips it.
+  presence: ({ endpoint, on_screen, inbox }) =>
+    apiJSON('POST', '/api/push/presence', { body: JSON.stringify({ endpoint, on_screen, inbox }) }),
 };
 
 // -- Instagram API ------------------------------------------------------------

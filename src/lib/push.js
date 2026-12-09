@@ -84,7 +84,68 @@ export async function enablePush() {
     });
   }
   await pushApi.subscribe(sub.toJSON());
+  await reportPresence();
   return true;
+}
+
+/* -- Presence ---------------------------------------------------------------
+ * While Yrull is on screen this phone tells the server so, and the server sends
+ * it no push: someone chatting in the inbox already sees the reply, and the
+ * call screen rings on every page. Reported when the app shows or hides, when
+ * the page changes, and every PRESENCE_EVERY_MS while on screen (the server
+ * forgets a report after 45 s, so a phone locked without saying so is
+ * notified again). */
+
+export const PRESENCE_EVERY_MS = 20000;
+
+export function isInboxPath(pathname) {
+  return /^\/whatsapp(\/|$)/.test(pathname || '');
+}
+
+async function currentEndpoint() {
+  if (!pushSupported()) return null;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    const sub = reg ? await reg.pushManager.getSubscription() : null;
+    return sub?.endpoint || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Tell the server whether Yrull is on screen here. Quiet on failure. */
+export async function reportPresence() {
+  const endpoint = await currentEndpoint();
+  if (!endpoint) return false;
+  const onScreen = typeof document !== 'undefined' && document.visibilityState === 'visible';
+  try {
+    await pushApi.presence({
+      endpoint,
+      on_screen: onScreen,
+      inbox: onScreen && isInboxPath(window.location.pathname),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let presenceStarted = false;
+
+/** Start reporting presence for the life of the page (idempotent). */
+export function startPresence() {
+  if (presenceStarted || typeof document === 'undefined' || !pushSupported()) return;
+  presenceStarted = true;
+  const report = () => {
+    reportPresence();
+  };
+  document.addEventListener('visibilitychange', report);
+  window.addEventListener('pagehide', report);
+  window.addEventListener('focus', report);
+  setInterval(() => {
+    if (document.visibilityState === 'visible') report();
+  }, PRESENCE_EVERY_MS);
+  report();
 }
 
 export async function disablePush() {

@@ -38,7 +38,11 @@ if ('serviceWorker' in navigator) {
     // Loaded on demand: push.js pulls in the whole API client, which the
     // startup bundle does not otherwise need.
     import('./lib/push')
-      .then((m) => m.registerServiceWorker())
+      .then(async (m) => {
+        await m.registerServiceWorker();
+        // While Yrull is on screen, the server sends this phone no push.
+        m.startPresence();
+      })
       .catch((err) => console.warn('Service worker registration skipped:', err?.message ?? err));
   });
 

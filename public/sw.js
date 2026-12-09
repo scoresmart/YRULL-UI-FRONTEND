@@ -2,14 +2,18 @@
  *
  * Banners only when the app is NOT actively on screen (phone locked, app in
  * the background, or closed). When Yrull is open and visible, the new message
- * already arrives live in the inbox.
+ * already arrives live in the inbox, so nothing is shown.
  *
- * EVERY push must still end in showNotification(). iPhone (Safari) treats a
- * push that shows nothing as a "silent push" and, after a few of them, quietly
- * cancels the subscription: the person finds notifications switched off and
- * has to enable them again (seen daily on staff phones that keep the inbox
- * open). So when the app is on screen we show a silent notification and
- * close it straight away (showQuietly). */
+ * The server does not even send a push to a phone with Yrull on screen (the
+ * app reports it: src/lib/push.js startPresence). That matters on iPhone:
+ * Safari cancels the subscription of a site that sends pushes it then does not
+ * show, so staff who kept the inbox open found notifications switched off
+ * every day. A push still reaching an open app is now only the rare moment
+ * between opening it and its first report.
+ *
+ * For the same reason, every push to a phone away from the app shows
+ * something: even "a colleague answered" replaces the ringing notification
+ * instead of just closing it. */
 
 self.addEventListener('install', () => {
   self.skipWaiting();
@@ -18,26 +22,6 @@ self.addEventListener('install', () => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
-
-const QUIET_TAG = 'yrull-live';
-
-/* A push that must not buzz anyone still has to show something (see top).
- * Silent, then gone half a second later. */
-async function showQuietly(title, body) {
-  try {
-    await self.registration.showNotification(title || 'Yrull', {
-      body: body || '',
-      tag: QUIET_TAG,
-      silent: true,
-      icon: '/favicon.svg',
-      badge: '/favicon.svg',
-    });
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    await closeByTag(QUIET_TAG);
-  } catch {
-    /* nothing else to do */
-  }
-}
 
 self.addEventListener('push', (event) => {
   event.waitUntil(
@@ -67,7 +51,6 @@ self.addEventListener('push', (event) => {
             /* ignore */
           }
         });
-        await showQuietly(data.title || 'New message', data.body);
         return;
       }
 
@@ -117,10 +100,7 @@ async function handleCallPush(data, wins, appInUse) {
         /* ignore */
       }
     });
-    if (appInUse) {
-      await showQuietly(`📞 ${data.title || 'Incoming call'}`, data.body);
-      return;
-    }
+    if (appInUse) return;
     await self.registration.showNotification(`📞 ${data.title || 'Incoming call'}`, {
       body: data.body || 'Incoming WhatsApp voice call',
       tag,
@@ -145,8 +125,17 @@ async function handleCallPush(data, wins, appInUse) {
   }
   // call_ended
   await closeByTag(tag);
-  if (data.answered || appInUse) {
-    await showQuietly(data.answered ? 'Call answered' : data.title || 'Call ended', data.body);
+  if (appInUse) return;
+  if (data.answered) {
+    // Replaces "📞 Name" on this phone, which is away from the app.
+    await self.registration.showNotification(data.title || 'Call', {
+      body: 'Answered on another device',
+      tag,
+      silent: true,
+      icon: '/favicon.svg',
+      badge: '/favicon.svg',
+      data: { url: data.url || '/whatsapp', wa_id: data.wa_id || '' },
+    });
     return;
   }
   await self.registration.showNotification(data.title || 'Missed call', {
