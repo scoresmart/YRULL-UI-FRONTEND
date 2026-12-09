@@ -1,8 +1,15 @@
 /* Yrull inbox service worker — Web Push + open-the-exact-chat on tap.
  *
- * Only notifies when the app is NOT actively on screen (phone locked, app in
+ * Banners only when the app is NOT actively on screen (phone locked, app in
  * the background, or closed). When Yrull is open and visible, the new message
- * already arrives live in the inbox, so no banner is shown. */
+ * already arrives live in the inbox.
+ *
+ * EVERY push must still end in showNotification(). iPhone (Safari) treats a
+ * push that shows nothing as a "silent push" and, after a few of them, quietly
+ * cancels the subscription: the person finds notifications switched off and
+ * has to enable them again (seen daily on staff phones that keep the inbox
+ * open). So when the app is on screen we show a silent notification and
+ * close it straight away (showQuietly). */
 
 self.addEventListener('install', () => {
   self.skipWaiting();
@@ -11,6 +18,26 @@ self.addEventListener('install', () => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
+
+const QUIET_TAG = 'yrull-live';
+
+/* A push that must not buzz anyone still has to show something (see top).
+ * Silent, then gone half a second later. */
+async function showQuietly(title, body) {
+  try {
+    await self.registration.showNotification(title || 'Yrull', {
+      body: body || '',
+      tag: QUIET_TAG,
+      silent: true,
+      icon: '/favicon.svg',
+      badge: '/favicon.svg',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await closeByTag(QUIET_TAG);
+  } catch {
+    /* nothing else to do */
+  }
+}
 
 self.addEventListener('push', (event) => {
   event.waitUntil(
@@ -40,6 +67,7 @@ self.addEventListener('push', (event) => {
             /* ignore */
           }
         });
+        await showQuietly(data.title || 'New message', data.body);
         return;
       }
 
@@ -89,7 +117,10 @@ async function handleCallPush(data, wins, appInUse) {
         /* ignore */
       }
     });
-    if (appInUse) return;
+    if (appInUse) {
+      await showQuietly(`📞 ${data.title || 'Incoming call'}`, data.body);
+      return;
+    }
     await self.registration.showNotification(`📞 ${data.title || 'Incoming call'}`, {
       body: data.body || 'Incoming WhatsApp voice call',
       tag,
@@ -114,7 +145,10 @@ async function handleCallPush(data, wins, appInUse) {
   }
   // call_ended
   await closeByTag(tag);
-  if (data.answered || appInUse) return;
+  if (data.answered || appInUse) {
+    await showQuietly(data.answered ? 'Call answered' : data.title || 'Call ended', data.body);
+    return;
+  }
   await self.registration.showNotification(data.title || 'Missed call', {
     body: data.body || 'Missed WhatsApp voice call',
     tag,
