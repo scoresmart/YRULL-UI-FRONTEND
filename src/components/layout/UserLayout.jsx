@@ -7,6 +7,8 @@ import { cn } from '../../lib/utils';
 import { Skeleton } from '../ui/skeleton';
 import { IncomingCallNotification } from '../whatsapp/IncomingCallNotification';
 import { useIsTutor } from '../../hooks/useIsTutor';
+import { teamApi } from '../../lib/api';
+import { ENV } from '../../lib/env';
 
 // Shown inside the layout while a page's code downloads, so moving between
 // pages keeps the sidebar and top bar instead of blanking the whole screen.
@@ -20,6 +22,28 @@ function PageFallback() {
   );
 }
 
+// "Yrull is open": once on open, when it comes back on screen, and every
+// 2 minutes while on screen. Feeds "days on / times opened / time in app".
+const SEEN_EVERY_MS = 120000;
+function useTeamSeen() {
+  useEffect(() => {
+    if (ENV.USE_MOCK) return undefined;
+    let last = 0;
+    const ping = () => {
+      if (document.visibilityState !== 'visible' || Date.now() - last < 60000) return;
+      last = Date.now();
+      teamApi.seen().catch(() => {});
+    };
+    ping();
+    const timer = setInterval(ping, SEEN_EVERY_MS);
+    document.addEventListener('visibilitychange', ping);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', ping);
+    };
+  }, []);
+}
+
 function UserLayoutContent() {
   const location = useLocation();
   const collapsed = location.pathname.startsWith('/whatsapp');
@@ -28,6 +52,7 @@ function UserLayoutContent() {
   useEffect(() => {
     import('../../lib/push').then((m) => m.reportPresence()).catch(() => {});
   }, [location.pathname]);
+  useTeamSeen();
   return (
     <div className={cn('min-h-screen transition-all duration-300', collapsed ? 'lg:ml-16' : 'lg:ml-[260px]')}>
       <TopNav />

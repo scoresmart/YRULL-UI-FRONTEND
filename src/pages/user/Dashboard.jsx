@@ -32,6 +32,7 @@ import { useAuthStore } from '../../store/authStore';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { formatRelativeTime, cn } from '../../lib/utils';
 import { ENV } from '../../lib/env';
+import { TeamOverviewCard } from '../../components/dashboard/TeamOverviewCard';
 
 const isLive = (a) => a.status === 'live' || a.is_active === true;
 
@@ -174,7 +175,7 @@ export function DashboardPage() {
   const automationsQ = useQuery({
     queryKey: ['automations', 'list'],
     queryFn: () => (ENV.USE_MOCK ? mockDb.automations : automationsApi.list()),
-    select: (d) => (Array.isArray(d) ? d : d?.automations ?? d?.data ?? []),
+    select: (d) => (Array.isArray(d) ? d : (d?.automations ?? d?.data ?? [])),
   });
   const runStatsQ = useQuery({
     queryKey: ['automations', 'stats', 30],
@@ -300,6 +301,8 @@ export function DashboardPage() {
           </>
         )}
       </div>
+
+      <TeamOverviewCard />
 
       <div className="grid grid-cols-12 gap-6">
         {/* Main column */}

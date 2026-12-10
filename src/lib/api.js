@@ -492,6 +492,9 @@ export const teamApi = {
   setHours: (id, hours) =>
     apiJSON('PUT', `/api/team/${encodeURIComponent(id)}/hours`, { body: JSON.stringify({ hours }) }),
   replyTimes: (days = 7) => apiJSON('GET', `/api/team/reply-times?days=${encodeURIComponent(days)}`),
+  overview: (days = 7) => apiJSON('GET', `/api/team/overview?days=${encodeURIComponent(days)}`),
+  // "Yrull is open" ping for the team activity report.
+  seen: () => apiJSON('POST', '/api/team/seen'),
 };
 
 // -- Workspace Members API ----------------------------------------------------
